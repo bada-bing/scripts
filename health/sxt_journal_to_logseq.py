@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Render a day's journal `# Parameters` block from life_sextant (`sxt`).
+"""Render a day's journal `## Measurements` block from life_sextant (`sxt`).
 
 The sxt-era successor to db_to_logseq.py. Instead of the legacy health.db, it asks
 `sxt report --json --keys` for the day's recorded values and writes them as
-`key:: value` property lines under the journal's `# Parameters` block. The journal is a
-faithful mirror of the store: canonical sxt key names, present values only.
+`key:: value` property lines under the journal's `## Measurements` block, which sits
+under `# Observations` beside `## Work`. The journal is a faithful mirror of the store:
+canonical sxt key names, present values only. Only `## Measurements` is replaced, and
+`## Work` is left as it is.
 
 Unlike the old script, this one guarantees the journal exists: a missing-or-empty
 `journals/YYYY_MM_DD.md` is first materialized from the Logseq `_DAILY_TEMPLATE_`
 (read live from pages/_templates_.md, so editing the template changes new journals),
-so a headless run needs no Logseq-app visit.
+so a headless run needs no Logseq-app visit. A journal that exists and has no
+`## Measurements` under `# Observations` is an error, never repaired by appending one.
 
 `sxt` is invoked with DATA_DIR/ENV_DIR so it resolves the same store the scheduled
 sync uses. No API tokens needed — `report` only reads the local store.
@@ -73,7 +76,7 @@ def render_value(values: list) -> str:
     return ", ".join(values)
 
 
-def health_props(date: str) -> dict:
+def measurement_props(date: str) -> dict:
     """{key: rendered value} for every key with data on `date` (empty keys dropped)."""
     return {k["key"]: render_value(k["values"]) for k in report_keys(date) if k["values"]}
 
@@ -85,7 +88,7 @@ def daily_template_body() -> list:
 
     Skips the template's own property lines (`template-including-parent::`, `collapsed::`)
     and takes the tab-indented child bullets, dropping one tab so they sit at top level:
-    `- # Work\n`, `\t- <Placeholder>\n`, `- # Parameters\n`.
+    `- # Plan\n`, `- # Observations\n`, `\t- ## Work\n`, `\t- ## Measurements\n`.
     """
     lines = TEMPLATES.read_text().splitlines(keepends=True)
     anchor = next(
@@ -108,40 +111,62 @@ def daily_template_body() -> list:
     return body
 
 
-# --- the # Parameters block -------------------------------------------------------------------
+# --- the ## Measurements block ------------------------------------------------------------
+
+PARENT = "# Observations"
+HEADING = "## Measurements"
+
 
 def _heading(line: str) -> str:
-    """A top-level bullet's heading text, tolerating the leading `- ` Logseq may drop."""
+    """A bullet's heading text, tolerating the leading `- ` Logseq may drop at top level."""
     stripped = line.strip()
     return stripped[2:] if stripped.startswith("- ") else stripped
 
 
-def find_health_block(lines: list):
-    """(start, end) of the top-level `# Parameters` block, or None. `end` is exclusive."""
+def _depth(line: str):
+    """How many tabs deep a bullet sits, or None for an empty line or a property line."""
+    body = line.lstrip("\t")
+    if not body.strip() or body[0].isspace():
+        return None
+    return len(line) - len(body)
+
+
+def find_measurements_block(lines: list):
+    """(start, end) of `## Measurements` under `# Observations`, or None. `end` is exclusive.
+
+    The block is looked for one tab in, under its parent and nowhere else, and runs until
+    the next bullet at its own depth or above.
+    """
+    parent = next(
+        (i for i, ln in enumerate(lines) if _depth(ln) == 0 and _heading(ln) == PARENT),
+        None,
+    )
+    if parent is None:
+        return None
     start = None
-    for i, line in enumerate(lines):
-        if not line.startswith((" ", "\t")) and _heading(line) == "# Parameters":
+    for i in range(parent + 1, len(lines)):
+        depth = _depth(lines[i])
+        if depth == 0:
+            break
+        if depth == 1 and _heading(lines[i]) == HEADING:
             start = i
             break
     if start is None:
         return None
     end = len(lines)
     for i in range(start + 1, len(lines)):
-        if line_has_content(lines[i]) and not lines[i].startswith((" ", "\t")):
+        depth = _depth(lines[i])
+        if depth is not None and depth <= 1:
             end = i
             break
     return start, end
 
 
-def line_has_content(line: str) -> bool:
-    return line.strip() != ""
-
-
-def render_health_block(props: dict, header: str) -> list:
-    """The `# Parameters` heading (preserved verbatim) plus one `key:: value` child per prop."""
+def render_measurements_block(props: dict, header: str) -> list:
+    """The `## Measurements` heading (preserved verbatim) plus one `key:: value` line per prop."""
     lines = [header if header.endswith("\n") else header + "\n"]
     for i, key in enumerate(sorted(props)):
-        prefix = "\t- " if i == 0 else "\t  "
+        prefix = "\t\t- " if i == 0 else "\t\t  "
         lines.append(f"{prefix}{key}:: {props[key]}\n")
     return lines
 
@@ -155,23 +180,24 @@ def sync_journal(date: str, dry_run: bool) -> None:
     base = "".join(daily_template_body()) if created else original
     lines = base.splitlines(keepends=True)
 
-    props = health_props(date)
-    block = find_health_block(lines)
-    if block:
-        start, end = block
-        lines = lines[:start] + render_health_block(props, lines[start]) + lines[end:]
-    else:  # no heading in an existing journal — append one
-        if lines and not lines[-1].endswith("\n"):
-            lines[-1] += "\n"
-        lines = lines + render_health_block(props, "- # Parameters\n")
+    props = measurement_props(date)
+    block = find_measurements_block(lines)
+    if not block:
+        raise SystemExit(f"no {HEADING} under {PARENT} in {path.name}")
+    start, end = block
+    lines = lines[:start] + render_measurements_block(props, lines[start]) + lines[end:]
 
+    # Logseq writes a journal with no trailing newline, and a rendered line always ends
+    # with one, so whatever the journal had is restored.
     new_text = "".join(lines)
+    if not base.endswith("\n"):
+        new_text = new_text.rstrip("\n")
     summary = ", ".join(f"{k}={v}" for k, v in sorted(props.items())) or "no data"
     verb = "created" if created else "synced"
 
     if dry_run:
         print(f"[dry-run] would be {verb} — {path.name}: {summary}")
-        b = find_health_block(new_text.splitlines(keepends=True))
+        b = find_measurements_block(new_text.splitlines(keepends=True))
         if b:
             sys.stdout.write("".join(new_text.splitlines(keepends=True)[b[0]:b[1]]))
         return
