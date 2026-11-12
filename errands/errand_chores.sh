@@ -150,7 +150,7 @@ case "$verb" in
         ;;
 
     due)
-        day="${1:-$(date '+%Y-%m-%d')}"
+        day="${1:-$("$(dirname "$0")/../work_session/working_day.sh")}"
         if [[ ! "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
             echo "Error: the date must be YYYY-MM-DD, got '$day'" >&2
             exit 1

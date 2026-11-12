@@ -34,7 +34,8 @@
 #   journal_work_block.sh replace  <line>...               [--block B] [--date D]
 #   journal_work_block.sh diff                             [--date D]
 #
-# --block defaults to Plan, the block a person edits. --date defaults to today.
+# --block defaults to Plan, the block a person edits. --date defaults to today,
+# which turns at 04:00: working_day.sh says which day it is.
 # list prints TSV: marker, key, annotation, text, planned - the marker column is
 # empty on anything not done or dropped for today, and planned is a task's
 # planned:: property.
@@ -77,7 +78,7 @@ if [[ -z "$block" ]]; then
     exit 1
 fi
 
-day="${date_arg:-$(date '+%Y-%m-%d')}"
+day="${date_arg:-$("$(dirname "$0")/working_day.sh")}"
 if [[ ! "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
     echo "Error: --date must be YYYY-MM-DD, got '$day'" >&2
     exit 1

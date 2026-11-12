@@ -28,16 +28,19 @@ for arg in "$@"; do
         *)  day="$arg" ;;
     esac
 done
-day="${day:-$(date '+%Y-%m-%d')}"
+day="${day:-$("$SCRIPT_DIR/working_day.sh")}"
 if [[ ! "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
     echo "Error: the day must be YYYY-MM-DD, got '$day'" >&2
     exit 1
 fi
-next_day=$(date -j -v+1d -f '%Y-%m-%d' "$day" '+%Y-%m-%d')
+
+# The day's intervals are those between its two turns, which working_day.sh
+# owns.
+IFS=$'\t' read -r _ day_start day_end <<< "$("$SCRIPT_DIR/working_day.sh" edges "$day")"
 
 # One line per interval that moves: id, label, old start, old end, new start,
 # new end, all in epoch seconds.
-plan=$(timew export "$day" - "$next_day" 2>/dev/null | jq -r --argjson now "$(date '+%s')" '
+plan=$(timew export "$(date -r "$day_start" '+%Y-%m-%dT%H:%M:%S')" - "$(date -r "$day_end" '+%Y-%m-%dT%H:%M:%S')" 2>/dev/null | jq -r --argjson now "$(date '+%s')" '
     def stamp: strptime("%Y%m%dT%H%M%SZ") | mktime;
     def near: ((. + 450) / 900 | floor) * 900;
     def what: .annotation // ([.tags[]? | select(startswith("%"))] | first | if . then .[1:] else "an interval with no identity" end);

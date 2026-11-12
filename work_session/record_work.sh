@@ -81,7 +81,11 @@ if [[ -n "$on" && ! "$on" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
     printf "Error: --date must be YYYY-MM-DD, got '%s'\n" "$on" >&2
     exit 1
 fi
-day="${on:-$(date '+%Y-%m-%d')}"
+day="${on:-$("$SCRIPT_DIR/working_day.sh")}"
+
+# The calendar date a clock time falls on in the day: a day turns at 04:00, so
+# a time before the turn is on the next date.
+date_of() { "$SCRIPT_DIR/working_day.sh" date "$day" "$1"; }
 
 if [[ -n "$at" && ! "$at" =~ ^[0-9]{1,2}:[0-9]{2}$ ]]; then
     printf "Error: '%s' is not a time like 16:00\n" "$at" >&2
@@ -103,6 +107,8 @@ edge_stamp() {
     elif [[ ! "$t" =~ ^[0-9]{1,2}:[0-9]{2}$ ]]; then
         printf "Error: '%s' is not a time like 16:00 or 2026-10-17T16:00\n" "$t" >&2
         exit 1
+    else
+        d=$(date_of "$t")
     fi
     printf '%sT%02d:%s' "$d" "$((10#${t%%:*}))" "${t##*:}"
 }
@@ -211,9 +217,9 @@ key_shaped() {
 # the current time - "09:00" would become 09:00:09 and match nothing.
 interval_id_starting_at() {
     local epoch stamp
-    epoch=$(date -j -f '%Y-%m-%d %H:%M:%S' "$day $1:00" '+%s') || return 1
+    epoch=$(date -j -f '%Y-%m-%d %H:%M:%S' "$(date_of "$1") $1:00" '+%s') || return 1
     stamp=$(date -u -r "$epoch" '+%Y%m%dT%H%M%SZ') || return 1
-    timew export "$day" - "$(date -j -v+1d -f '%Y-%m-%d' "$day" '+%Y-%m-%d')" 2>/dev/null \
+    timew export "$(date -r "$epoch" '+%Y-%m-%d')" - "$(date -j -v+1d -r "$epoch" '+%Y-%m-%d')" 2>/dev/null \
         | jq -r --arg s "$stamp" 'map(select(.start == $s)) | .[0].id // empty'
 }
 
@@ -250,7 +256,7 @@ in_the_way() {
 # recorded, which is the one thing the record must never do quietly.
 report_overlaps() {
     local from="$1" mins="$2" s
-    s=$(date -j -f '%Y-%m-%d %H:%M:%S' "$day $from:00" '+%s') || return 0
+    s=$(date -j -f '%Y-%m-%d %H:%M:%S' "$(date_of "$from") $from:00" '+%s') || return 0
     in_the_way "$s" $((s + mins * 60))
 }
 
@@ -333,7 +339,7 @@ case "$verb" in
             # call - and a failure there takes the interval away again rather than
             # leaving work recorded that nothing can name.
             if $past; then
-                if ! run timew track "${day}T${at}" for "$duration" :yes >/dev/null; then
+                if ! run timew track "$(date_of "$at")T${at}" for "$duration" :yes >/dev/null; then
                     report_overlaps "$at" "$minutes"
                     exit 1
                 fi
@@ -350,7 +356,7 @@ case "$verb" in
                 exit 0
             fi
 
-            run timew start ${at:+"$at"} :yes >/dev/null || exit 1
+            run timew start ${at:+"$(date_of "$at")T$at"} :yes >/dev/null || exit 1
             if ! run timew annotate @1 "$key" :yes >/dev/null; then
                 run timew cancel :yes >/dev/null
                 echo "Error: the interval could not be labelled, so it was cancelled" >&2
@@ -371,7 +377,7 @@ case "$verb" in
         # Past work needs no session: there is nowhere to go back to, and the day's
         # record is the only thing that has to change.
         if $past; then
-            if ! run timew track "${day}T${at}" for "$duration" "${tags[@]}" :yes >/dev/null; then
+            if ! run timew track "$(date_of "$at")T${at}" for "$duration" "${tags[@]}" :yes >/dev/null; then
                 report_overlaps "$at" "$minutes"
                 exit 1
             fi
@@ -381,7 +387,7 @@ case "$verb" in
         fi
 
         # Nothing can be open by this point, so the interval opens unconditionally.
-        run timew start ${at:+"$at"} "${tags[@]}" :yes >/dev/null || exit 1
+        run timew start ${at:+"$(date_of "$at")T$at"} "${tags[@]}" :yes >/dev/null || exit 1
 
         # Bootstrapping is skipped entirely on a dry run - it would really
         # create the session, which is the opposite of dry.

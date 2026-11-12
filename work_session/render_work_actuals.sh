@@ -39,19 +39,17 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-day="${day:-$(date '+%Y-%m-%d')}"
+day="${day:-$("$SCRIPT_DIR/working_day.sh")}"
 if [[ ! "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
     echo "Usage: $(basename "$0") [YYYY-MM-DD] [--dry-run]" >&2
     exit 1
 fi
-next_day=$(date -j -v+1d -f '%Y-%m-%d' "$day" '+%Y-%m-%d')
 
-# The day's edges in epoch seconds. Timewarrior stores UTC and a journal day is
-# local, so these must be built from local midnight - reading them as UTC would
-# shift every figure by the offset, which looks like a rounding error rather
-# than a bug.
-day_start=$(date -j -f '%Y-%m-%d %H:%M:%S' "$day 00:00:00" '+%s')
-day_end=$(date -j -f '%Y-%m-%d %H:%M:%S' "$next_day 00:00:00" '+%s')
+# The day's edges in epoch seconds, where it turns: at 04:00 local time, which
+# working_day.sh owns. Timewarrior stores UTC, so reading the edges as UTC
+# would shift every figure by the offset, which looks like a rounding error
+# rather than a bug.
+IFS=$'\t' read -r _ day_start day_end <<< "$("$SCRIPT_DIR/working_day.sh" edges "$day")"
 
 block_opts="--block Work --date $day"
 if [[ -n "$work_file" ]]; then
@@ -89,10 +87,10 @@ format_duration() {
 #
 # Timewarrior has no concept of a day and returns an interval whole for every day
 # it touches, so each one is clamped to the day being rendered - otherwise a
-# 22:00 to 02:00 interval would count four hours on both days. An interval
+# 02:00 to 06:00 interval would count four hours on both days. An interval
 # reaching past an edge is flagged, so the entry can say it continues.
 per_key=$(
-    timew export "$day" - "$next_day" 2>/dev/null | jq -r \
+    timew export "$(date -r "$day_start" '+%Y-%m-%dT%H:%M:%S')" - "$(date -r "$day_end" '+%Y-%m-%dT%H:%M:%S')" 2>/dev/null | jq -r \
         --argjson ds "$day_start" --argjson de "$day_end" '
         def identity:
             ([.tags[]? | select(startswith("%"))] | first) as $tag
@@ -115,7 +113,7 @@ per_key=$(
                 after:   ($e > $de)
             }
         )
-        # An interval ending exactly at midnight contributes nothing to the next
+        # An interval ending exactly at the turn contributes nothing to the next
         # day, and a phantom 0m entry there would be a lie about working.
         | map(select(.seconds > 0))
         | group_by([.kind, .id])

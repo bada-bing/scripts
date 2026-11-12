@@ -27,11 +27,11 @@ spell() {
     fi
 }
 
-# Today's intervals, counted from midnight so one that crossed it counts only
-# its part of today.
-midnight=$(date -j -f '%Y-%m-%d %H:%M:%S' "$(date '+%Y-%m-%d') 00:00:00" '+%s')
+# Today's intervals, counted from where the day turned, at 04:00, so one that
+# crossed the turn counts only its part of today.
+IFS=$'\t' read -r _ turn next_turn <<< "$("$SCRIPT_DIR/working_day.sh" edges)"
 now=$(date '+%s')
-worked=$(timew export today 2>/dev/null | jq --argjson from "$midnight" --argjson now "$now" '
+worked=$(timew export "$(date -r "$turn" '+%Y-%m-%dT%H:%M:%S')" - "$(date -r "$next_turn" '+%Y-%m-%dT%H:%M:%S')" 2>/dev/null | jq --argjson from "$turn" --argjson now "$now" '
     def stamp: strptime("%Y%m%dT%H%M%SZ") | mktime;
     [.[] | ((if .end then (.end | stamp) else $now end)
             - ([(.start | stamp), $from] | max))]

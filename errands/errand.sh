@@ -432,10 +432,11 @@ case "$verb" in
             fi
             renamed+=("$id")
 
-            # Timewarrior stamps UTC and a journal day is local, so an evening
-            # sitting belongs to the day it felt like, not the day it stores as.
+            # Timewarrior stamps UTC and a journal day is local and turns at
+            # 04:00, so a late sitting belongs to the day it felt like, not the
+            # day it stores as.
             epoch=$(date -j -u -f '%Y%m%dT%H%M%SZ' "$start" '+%s' 2>/dev/null) || continue
-            day=$(date -r "$epoch" '+%Y-%m-%d')
+            day=$("$SCRIPT_DIR/../work_session/working_day.sh" of "$epoch")
             [[ " ${days[*]-} " == *" $day "* ]] || days+=("$day")
         done
 
