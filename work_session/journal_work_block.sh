@@ -12,15 +12,16 @@
 #              prioritisation, so nothing sorts it. DONE on an entry says it is
 #              done for today, and CANCELED, written by hand, that it is dropped
 #              for today.
-#   # Work     where the time went, rendered from Timewarrior. Machine-owned:
+#   ## Work    where the time went, rendered from Timewarrior, under
+#              "# Observations" and so named Observations/Work. Machine-owned:
 #              render_work_actuals.sh replaces it wholesale.
 #
 # Neither is derivable from the other: an errand can take three intervals and not
 # be done, and it can be done with no interval at all.
 #
-# An entry is a top-level child of the block, and anything indented under it
+# An entry is an immediate child of the block, and anything indented under it
 # belongs to it and travels with it. An entry is addressed by its exact text, or
-# by task key where it opens with a [[page]] link - which is how # Work is
+# by task key where it opens with a [[page]] link - which is how ## Work is
 # rendered. A link further along the text is part of what the entry says.
 #
 # Usage:
@@ -34,7 +35,8 @@
 #   journal_work_block.sh replace  <line>...               [--block B] [--date D]
 #   journal_work_block.sh diff                             [--date D]
 #
-# --block defaults to Plan, the block a person edits. --date defaults to today,
+# --block defaults to Plan, the block a person edits. A block under another is
+# named by its path: Observations/Work. --date defaults to today,
 # which turns at 04:00: working_day.sh says which day it is.
 # list prints TSV: marker, key, annotation, text, planned - the marker column is
 # empty on anything not done or dropped for today, and planned is a task's
@@ -74,7 +76,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$block" ]]; then
-    echo "Error: --block needs a heading name, e.g. Plan or Work" >&2
+    echo "Error: --block needs a block's path, e.g. Plan or Observations/Work" >&2
     exit 1
 fi
 
@@ -143,22 +145,54 @@ show_diff() {
     diff -u --label "$journal" --label "$journal (would become)" "$from" "$1" || true
 }
 
-# Shared vocabulary for the awk programs below. A block's heading sits at column
-# 0 and loses its bullet when it is the file's first block; the block runs until
-# the next line at column 0. Entries are its immediate "\t- " children -
-# anything deeper belongs to an entry and is passed through.
+# Shared vocabulary for the awk programs below. A block is named by the path of
+# headings that leads to it: "Plan" is "# Plan" at column 0, and
+# "Observations/Work" is "## Work" one tab in, under "# Observations". A
+# heading's level is its depth plus one, and a block is found only under the
+# parents its path names - nowhere else, so a journal that lacks it is an error
+# rather than a guess. At column 0 the heading loses its bullet when it is the
+# file's first block. The block runs until the next line at its own depth or
+# above. Entries are its immediate children, one tab deeper - anything deeper
+# still belongs to an entry and is passed through.
+#
+# Finding the heading sets IND, the heading's indent, and ENTRY, what an entry
+# of the block opens with.
 read -r -d '' AWK_PRELUDE <<'PRELUDE'
-function is_heading(l) {
-    sub(/^-[[:space:]]*/, "", l)
-    sub(/[[:space:]]+$/, "", l)
-    return l == "# " BLOCK
+# Called on every line, since it also follows which of the path's headings the
+# line sits under: OPEN counts them, and a line further out closes the rest.
+function is_heading(l,   body, depth) {
+    if (!NPARTS) NPARTS = split(BLOCK, PARTS, "/")
+    body = l
+    sub(/^\t*/, "", body)
+    depth = length(l) - length(body)
+    if (body !~ /^[^[:space:]]/) return 0
+    if (depth < OPEN) OPEN = depth
+
+    sub(/^-[[:space:]]*/, "", body)
+    sub(/[[:space:]]+$/, "", body)
+    if (depth != OPEN || OPEN == NPARTS) return 0
+    if (body != substr("######", 1, depth + 1) " " PARTS[depth + 1]) return 0
+
+    OPEN = depth + 1
+    if (OPEN < NPARTS) return 0
+    IND = substr(l, 1, depth)
+    ENTRY = IND "\t- "
+    return 1
 }
-function is_top_level(l)    { return l ~ /^[^[:space:]]/ }
-function is_entry(l)        { return l ~ /^\t- / }
+
+# True on the first line that no longer belongs to the block: one at the
+# heading's depth or above. A property of the heading, indented by spaces, and
+# an empty line both stay inside.
+function is_block_end(l,   body) {
+    body = l
+    sub(/^\t*/, "", body)
+    return length(l) - length(body) <= length(IND) && body ~ /^[^[:space:]]/
+}
+function is_entry(l)        { return index(l, ENTRY) == 1 }
+function entry_body(l)      { return substr(l, length(ENTRY) + 1) }
 
 function marker_of(l,   m) {
-    m = l
-    sub(/^\t- /, "", m)
+    m = entry_body(l)
     if (m ~ /^(LATER|NOW|DONE|CANCELED) /) { sub(/ .*$/, "", m); return m }
     return ""
 }
@@ -176,7 +210,7 @@ function entry_for_key(l, key,   at, rest) {
 # An entry with no [[page]] is addressed by its text - which is an errand's
 # identity, so the marker is stripped off before comparing.
 function entry_text(l) {
-    sub(/^\t- /, "", l)
+    l = entry_body(l)
     sub(/^(LATER|NOW|DONE|CANCELED) /, "", l)
     return l
 }
@@ -260,16 +294,15 @@ case "$verb" in
                 pending = 0
             }
             is_heading($0)        { inblock = 1; next }
-            inblock && is_top_level($0) { flush(); inblock = 0 }
-            inblock && pending && /^\t  planned:: / {
-                planned = $0
-                sub(/^\t  planned:: */, "", planned)
+            inblock && is_block_end($0) { flush(); inblock = 0 }
+            inblock && pending && index($0, IND "\t  planned:: ") == 1 {
+                planned = substr($0, length(IND) + 2)
+                sub(/^  planned:: */, "", planned)
                 sub(/[[:space:]]+$/, "", planned)
             }
             inblock && is_entry($0) {
                 flush()
-                text = $0
-                sub(/^\t- /, "", text)
+                text = entry_body($0)
                 marker = marker_of($0)
                 if (marker != "") sub(/^(LATER|NOW|DONE|CANCELED) /, "", text)
 
@@ -312,7 +345,7 @@ case "$verb" in
         # after a corrected Timewarrior interval overwrites rather than appends.
         transform '
             is_heading($0)        { inblock = 1; print; next }
-            inblock && is_top_level($0) { inblock = 0 }
+            inblock && is_block_end($0) { inblock = 0 }
             inblock && is_entry($0) && entry_for_key($0, key) {
                 if (match($0, /\[\[[^]]+\]\]/)) {
                     head = substr($0, 1, RSTART + RLENGTH - 1)
@@ -328,7 +361,7 @@ case "$verb" in
         # Two inputs, matching the errand backlog's. An argument is one entry's
         # text and gets the bullet and the indent it needs; a block on stdin is an
         # entry written out with its subtree, and is indented one level into the
-        # block. Either way the text itself is carried verbatim, marker included
+        # block, on top of the block's own indent. Either way the text itself is carried verbatim, marker included
         # if the caller wrote one - which is how an entry with no [[page]] to look
         # up gets moved from one day to another.
         #
@@ -361,10 +394,10 @@ case "$verb" in
         transform '
             function emit(   n, i, a) {
                 n = split(lines, a, SEP)
-                for (i = 1; i <= n; i++) print a[i]
+                for (i = 1; i <= n; i++) print IND a[i]
             }
             is_heading($0) { inblock = 1; print; next }
-            inblock && is_top_level($0) {
+            inblock && is_block_end($0) {
                 if (!added) { emit(); added = 1 }
                 inblock = 0
             }
@@ -391,16 +424,16 @@ case "$verb" in
             function emit(   n, i, a) {
                 if (lines == "") return
                 n = split(lines, a, SEP)
-                for (i = 1; i <= n; i++) print "\t- " a[i]
+                for (i = 1; i <= n; i++) print ENTRY a[i]
             }
             is_heading($0) { inblock = 1; print; next }
-            inblock && is_top_level($0) {
+            inblock && is_block_end($0) {
                 if (!written) { emit(); written = 1 }
                 inblock = 0
             }
             inblock && is_entry($0) { skip = 1; next }
             inblock && skip {
-                if (is_entry($0) || is_top_level($0)) skip = 0
+                if (is_entry($0) || is_block_end($0)) skip = 0
                 else next
             }
             { print }
@@ -429,13 +462,13 @@ case "$verb" in
 
         transform '
             is_heading($0) { inblock = 1; print; next }
-            inblock && is_top_level($0) { inblock = 0 }
+            inblock && is_block_end($0) { inblock = 0 }
             inblock && is_entry($0) && (entry_for_key($0, key) || entry_text($0) == key) {
                 if (marker_of($0) == "DONE") { print; next }
                 # An item dropped for today and then done after all is done.
-                sub(/^\t- CANCELED /, "\t- ")
-                sub(/^\t- /, "\t- DONE ")
-                print; next
+                rest = entry_body($0)
+                sub(/^CANCELED /, "", rest)
+                print ENTRY "DONE " rest; next
             }
             { print }
         ' -v key="$key"
@@ -463,10 +496,10 @@ case "$verb" in
 
         transform '
             is_heading($0) { inblock = 1; print; next }
-            inblock && is_top_level($0) { inblock = 0 }
+            inblock && is_block_end($0) { inblock = 0 }
             inblock && is_entry($0) && entry_text($0) == key {
                 marker = marker_of($0)
-                printf "\t- %s%s\n", (marker == "" ? "" : marker " "), replacement
+                printf "%s%s%s\n", ENTRY, (marker == "" ? "" : marker " "), replacement
                 next
             }
             { print }
@@ -486,10 +519,10 @@ case "$verb" in
         # too.
         transform '
             is_heading($0) { inblock = 1; print; next }
-            inblock && is_top_level($0) { inblock = 0 }
+            inblock && is_block_end($0) { inblock = 0 }
             inblock && is_entry($0) && (entry_for_key($0, key) || entry_text($0) == key) { skip = 1; next }
             inblock && skip {
-                if (is_entry($0) || is_top_level($0)) skip = 0
+                if (is_entry($0) || is_block_end($0)) skip = 0
                 else next
             }
             { print }

@@ -5,7 +5,7 @@
 #
 # errand is to Logseq what work is to Timewarrior - the sanctioned writer for one
 # system, knowing its conventions so they never have to be held in the head. One
-# asymmetry: work owns Timewarrior and merely renders "# Work", so that block can
+# asymmetry: work owns Timewarrior and merely renders "## Work", so that block can
 # always be rebuilt from the store. Logseq is this store. Nothing can rebuild a
 # day's "# Plan", so errand writes with a care work does not need.
 #

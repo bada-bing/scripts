@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# Renders a day's "# Work" block from Timewarrior - the day's record: one entry per
-# piece of work, with the time it adds up to and how many sittings that took.
+# Renders a day's "## Work" block, under "# Observations", from Timewarrior - the
+# day's record: one entry per piece of work, with the time it adds up to and how
+# many sittings that took.
 #
 #   - [[WFC-1146-integrate-umami]] 3h ×2
 #   - fixed the deployment pipeline 40m ×1
@@ -15,6 +16,7 @@
 # One-way and machine-owned. The block is replaced whole on every run, so a
 # corrected or deleted interval is reflected simply by running this again, and
 # nothing hand-written survives there - the day's errands belong in "# Plan".
+# Only "## Work" is replaced: "## Measurements" beside it is left as it is.
 #
 # Tasks come first and errands after, each ordered by when its work started. An
 # errand is small and there are many, so one list in time order would bury the
@@ -51,7 +53,7 @@ fi
 # rather than a bug.
 IFS=$'\t' read -r _ day_start day_end <<< "$("$SCRIPT_DIR/working_day.sh" edges "$day")"
 
-block_opts="--block Work --date $day"
+block_opts="--block Observations/Work --date $day"
 if [[ -n "$work_file" ]]; then
     block_opts="$block_opts --work-file $work_file"
 elif $dry_run; then
