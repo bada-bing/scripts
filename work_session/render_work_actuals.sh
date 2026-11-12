@@ -181,7 +181,9 @@ if [[ ${#lines[@]} -eq 0 ]]; then
     echo "No intervals recorded on $day - the Work block will be empty" >&2
 fi
 
-"$BLOCK" replace $block_opts ${lines[@]+"${lines[@]}"}
+# A journal with no block to render into is refused by the block script, and
+# the render fails too rather than reporting a day it did not write.
+"$BLOCK" replace $block_opts ${lines[@]+"${lines[@]}"} || exit 1
 
 if $owns_copy; then
     "$BLOCK" diff --date "$day" --work-file "$work_file"

@@ -182,6 +182,20 @@ function entry_text(l) {
 }
 PRELUDE
 
+# Fails when the target has no such block. A writer that found no heading would
+# leave the journal as it was and report nothing, so what it was given would be
+# lost in silence.
+require_block() {
+    ensure_target || return 1
+    if ! awk -v BLOCK="$block" "$AWK_PRELUDE"'
+            is_heading($0) { found = 1 }
+            END { exit !found }' "$target"; then
+        printf 'Error: no %s block on %s\n' "$block" "$day" >&2
+        $owns_copy && rm -f "$target"
+        return 1
+    fi
+}
+
 # True when the file's last byte is a newline. Command substitution strips
 # trailing newlines, so a final newline leaves nothing behind to test.
 ends_with_newline() {
@@ -343,6 +357,7 @@ case "$verb" in
             done <<< "$piped"
         fi
 
+        require_block || exit 1
         transform '
             function emit(   n, i, a) {
                 n = split(lines, a, SEP)
@@ -371,6 +386,7 @@ case "$verb" in
             lines+="$line"
         done
 
+        require_block || exit 1
         transform '
             function emit(   n, i, a) {
                 if (lines == "") return
