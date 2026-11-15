@@ -39,6 +39,7 @@
 # Usage:
 #   journal_work_block.sh list                            [--block B] [--date D]
 #   journal_work_block.sh segments                                    [--date D]
+#   journal_work_block.sh validate                                    [--date D]
 #   journal_work_block.sh annotate <key> <text>            [--block B] [--date D]
 #   journal_work_block.sh add      <text>                  [--block B] [--date D]
 #   journal_work_block.sh add      < block                 [--block B] [--date D]
@@ -56,6 +57,12 @@
 # confirmed. M0 and M$ hold the planning and the close-up and no work, so
 # nothing is referenced there. Once every such segment is confirmed, add is
 # refused. remove takes an entry's references with it.
+#
+# validate prints what makes the plan invalid, one line each, and fails when there
+# is any. A plan is valid when every entry of the scope not dropped for today is
+# referenced in at least one segment, every errand in exactly one, and every
+# reference points at an entry of the scope. A plan without segments is not
+# validated.
 #
 # list prints TSV: marker, key, annotation, text, planned, id - the marker column
 # is empty on anything not done or dropped for today, planned is a task's
@@ -447,6 +454,53 @@ case "$verb" in
                 row("chore", MARKER, text, "", "")
             }
         ' "$source_file"
+        ;;
+
+    validate)
+        source_file="$journal"
+        [[ -f "$target" ]] && source_file="$target"
+        [[ -f "$source_file" ]] || exit 0
+        resolve_block "$source_file"
+        [[ "$block" == "Plan/Scope" ]] || exit 0
+
+        opts=(--date "$day")
+        [[ -n "$work_file" ]] && opts+=(--work-file "$work_file")
+        segments=$("$0" segments "${opts[@]}")
+        if [[ -z "$segments" ]]; then
+            echo "the plan has no segments: add ## Segments with its checkpoints"
+            exit 1
+        fi
+
+        # A row of the segments opens with its kind, and a row of the scope with
+        # a marker or nothing. Each line printed says what is wrong and, where
+        # there is a choice, what puts it right.
+        awk -F'\t' '
+            $1 !~ /^(checkpoint|reference|block|chore|other)$/ {
+                n++
+                what[n] = ($2 != "" && $4 ~ /^\[\[/) ? $2 : $4
+                errand[n] = !($4 ~ /^\[\[/)
+                marker[n] = $1
+                id[n] = $6
+                if ($6 != "") known[$6] = 1
+                next
+            }
+            $1 == "other"     { problem("\"" $4 "\" under ## Segments is no checkpoint") }
+            $1 == "reference" {
+                refs[$5]++
+                if (!known[$5]) problem($3 " references ((" $5 ")), which is not in the scope")
+            }
+            function problem(text) { print text; bad = 1 }
+            END {
+                for (i = 1; i <= n; i++) {
+                    if (id[i] == "") { problem(what[i] " has no id::, so no segment can reference it"); continue }
+                    if (marker[i] != "CANCELED" && !refs[id[i]])
+                        problem(what[i] " is in no segment: reference it under a checkpoint, or drop it with CANCELED")
+                    if (errand[i] && refs[id[i]] > 1)
+                        problem(what[i] " is an errand in " refs[id[i]] " segments: an errand is worked in one")
+                }
+                exit bad
+            }
+        ' <("$0" list "${opts[@]}"; printf '%s\n' "$segments")
         ;;
 
     diff)

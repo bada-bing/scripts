@@ -11,7 +11,8 @@
 # Nothing here is written anywhere. What comes next is the first item of today's
 # # Plan that is not done or dropped for today and is not the current one, which
 # is the open interval. Until the day is planned, what comes next
-# is planning it.
+# is planning it. On a plan that is not valid, what comes next is putting it
+# right: journal_work_block.sh validate says what is wrong.
 
 set -uo pipefail
 
@@ -44,6 +45,12 @@ IFS=$'\t' read -r kind current <<< "$("$SCRIPT_DIR/get_active_identity.sh")"
 
 if [[ "${current:-}" != "Plan the day" ]] && ! "$SCRIPT_DIR/refuse_if_unplanned.sh" 2>/dev/null; then
     echo "next: Plan the day"
+    exit 0
+fi
+
+problem=$("$SCRIPT_DIR/journal_work_block.sh" validate 2>/dev/null | head -1)
+if [[ -n "$problem" ]]; then
+    printf 'next: fix the plan: %s\n' "$problem"
     exit 0
 fi
 
