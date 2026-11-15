@@ -19,6 +19,18 @@
 # Neither is derivable from the other: an errand can take three intervals and not
 # be done, and it can be done with no interval at all.
 #
+# The plan comes in two shapes. With segments, "# Plan" holds two blocks:
+#
+#   ## Scope     the tasks and errands of the day, a set whose order says nothing
+#   ## Segments  the checkpoints M0, M1, ... M$ in order, each with what its
+#                segment holds: references to entries of the scope, and blocks
+#                of chores
+#
+# A journal without them holds its entries under "# Plan" itself, in the order
+# they are worked. "Plan" names the entries in either shape, so a caller asks
+# for the plan and never for its shape: where the journal has a Scope, that is
+# the block read and written.
+#
 # An entry is an immediate child of the block, and anything indented under it
 # belongs to it and travels with it. An entry is addressed by its exact text, or
 # by task key where it opens with a [[page]] link - which is how ## Work is
@@ -26,6 +38,7 @@
 #
 # Usage:
 #   journal_work_block.sh list                            [--block B] [--date D]
+#   journal_work_block.sh segments                                    [--date D]
 #   journal_work_block.sh annotate <key> <text>            [--block B] [--date D]
 #   journal_work_block.sh add      <text>                  [--block B] [--date D]
 #   journal_work_block.sh add      < block                 [--block B] [--date D]
@@ -38,9 +51,27 @@
 # --block defaults to Plan, the block a person edits. A block under another is
 # named by its path: Observations/Work. --date defaults to today,
 # which turns at 04:00: working_day.sh says which day it is.
-# list prints TSV: marker, key, annotation, text, planned - the marker column is
-# empty on anything not done or dropped for today, and planned is a task's
-# planned:: property.
+# add gives an entry of the scope an id::, unless the entry brings one, and
+# references it at the end of the current segment: the first of M1, M2, ... not
+# confirmed. M0 and M$ hold the planning and the close-up and no work, so
+# nothing is referenced there. Once every such segment is confirmed, add is
+# refused. remove takes an entry's references with it.
+#
+# list prints TSV: marker, key, annotation, text, planned, id - the marker column
+# is empty on anything not done or dropped for today, planned is a task's
+# planned:: property and id the entry's id:: property, which a reference in a
+# segment points at.
+#
+# segments prints the day's segments as TSV, one row per line of the block, in
+# its order: kind, marker, checkpoint, text, id, time. It prints nothing for a
+# plan without segments.
+#
+#   checkpoint  a segment's own line; text is its label, "Plan the day" on M0
+#   reference   an entry of the scope worked in the segment; id is the entry's,
+#               and time what the reference carries as orientation
+#   block       any other line of a segment, such as Administrivia
+#   chore       a line of such a block
+#   other       a line of "## Segments" that is no checkpoint
 #
 # Dry runs work by applying the real edits to a working copy and diffing it
 # against the journal, so what is shown is what would happen - not a guess.
@@ -91,6 +122,9 @@ journal="$LOGSEQ_GRAPH_PATH/journals/${day//-/_}.md"
 # Where edits land: the journal itself, a copy the caller threads between
 # calls, or a private copy for a one-shot dry run.
 owns_copy=false
+# Set while a verb has a further edit to make, so a dry run shows one diff of
+# all of them.
+more_edits=false
 if [[ -n "$work_file" ]]; then
     target="$work_file"
 elif $dry_run; then
@@ -216,11 +250,24 @@ function entry_text(l) {
 }
 PRELUDE
 
+# Settles which block "Plan" names in the file given: its Scope where it has
+# one, and "# Plan" itself otherwise. Called once the file is known to exist,
+# since a journal created here takes its shape from the template.
+resolve_block() {
+    [[ "$block" == "Plan" && -f "$1" ]] || return 0
+    if awk -v BLOCK="Plan/Scope" "$AWK_PRELUDE"'
+            is_heading($0) { found = 1 }
+            END { exit !found }' "$1"; then
+        block="Plan/Scope"
+    fi
+}
+
 # Fails when the target has no such block. A writer that found no heading would
 # leave the journal as it was and report nothing, so what it was given would be
 # lost in silence.
 require_block() {
     ensure_target || return 1
+    resolve_block "$target"
     if ! awk -v BLOCK="$block" "$AWK_PRELUDE"'
             is_heading($0) { found = 1 }
             END { exit !found }' "$target"; then
@@ -241,6 +288,7 @@ ends_with_newline() {
 transform() {
     local program="$1"; shift
     ensure_target || return 1
+    resolve_block "$target"
 
     # Logseq writes a journal with no trailing newline, and awk terminates every
     # line it prints - so an edit would silently add one and every diff would
@@ -272,10 +320,27 @@ $program" "$target" > "$updated"; then
         truncate -s -1 "$target"
     fi
 
-    if $owns_copy; then
+    if $owns_copy && ! $more_edits; then
         show_diff "$target"
         rm -f "$target"
     fi
+}
+
+# An edit of another block of the same file, as a verb that changes the scope
+# and the segments together needs.
+transform_block() {
+    local saved="$block" status
+    block="$1"; shift
+    transform "$@"
+    status=$?
+    block="$saved"
+    return $status
+}
+
+# What "segments" and "list" say about the file being edited, which in a dry run
+# is the copy.
+read_target() {
+    "$0" "$1" --date "$day" --work-file "$target"
 }
 
 case "$verb" in
@@ -285,21 +350,25 @@ case "$verb" in
         source_file="$journal"
         [[ -f "$target" ]] && source_file="$target"
         [[ -f "$source_file" ]] || exit 0
+        resolve_block "$source_file"
 
-        # An entry is printed once its block ends, since its planned:: property
-        # sits on a line below it.
+        # An entry is printed once its block ends, since its planned:: and id::
+        # properties sit on lines below it.
         awk -v BLOCK="$block" "$AWK_PRELUDE"'
             function flush() {
-                if (pending) printf "%s\t%s\t%s\t%s\t%s\n", marker, key, annot, text, planned
+                if (pending) printf "%s\t%s\t%s\t%s\t%s\t%s\n", marker, key, annot, text, planned, id
                 pending = 0
+            }
+            function property(l, name,   v) {
+                v = substr(l, length(IND) + 2)
+                sub("^  " name ":: *", "", v)
+                sub(/[[:space:]]+$/, "", v)
+                return v
             }
             is_heading($0)        { inblock = 1; next }
             inblock && is_block_end($0) { flush(); inblock = 0 }
-            inblock && pending && index($0, IND "\t  planned:: ") == 1 {
-                planned = substr($0, length(IND) + 2)
-                sub(/^  planned:: */, "", planned)
-                sub(/[[:space:]]+$/, "", planned)
-            }
+            inblock && pending && index($0, IND "\t  planned:: ") == 1 { planned = property($0, "planned") }
+            inblock && pending && index($0, IND "\t  id:: ") == 1      { id = property($0, "id") }
             inblock && is_entry($0) {
                 flush()
                 text = entry_body($0)
@@ -319,10 +388,64 @@ case "$verb" in
                     if (match(link, /^[A-Za-z0-9]+[-_][0-9]+/))
                         key = substr(link, RSTART, RLENGTH)
                 }
-                planned = ""
+                planned = ""; id = ""
                 pending = 1
             }
             END { flush() }
+        ' "$source_file"
+        ;;
+
+    segments)
+        source_file="$journal"
+        [[ -f "$target" ]] && source_file="$target"
+        [[ -f "$source_file" ]] || exit 0
+
+        # A checkpoint is an entry of the block, a line of its segment sits one
+        # tab deeper and a chore one deeper still. Anything below that belongs
+        # to the line above it and is not read.
+        awk -v BLOCK="Plan/Segments" "$AWK_PRELUDE"'
+            function row(kind, marker, text, id, time) {
+                printf "%s\t%s\t%s\t%s\t%s\t%s\n", kind, marker, checkpoint, text, id, time
+            }
+            function split_marker(l,   m) {
+                MARKER = ""
+                if (l ~ /^(LATER|NOW|DONE|CANCELED) /) {
+                    MARKER = l; sub(/ .*$/, "", MARKER)
+                    sub(/^[A-Z]+ /, "", l)
+                }
+                return l
+            }
+            is_heading($0)              { inblock = 1; next }
+            inblock && is_block_end($0) { inblock = 0 }
+            !inblock                    { next }
+            is_entry($0) {
+                text = split_marker(entry_body($0))
+                if (text ~ /^M([0-9]+|\$)( |$)/) {
+                    checkpoint = text; sub(/ .*$/, "", checkpoint)
+                    label = text; sub(/^[^ ]+ */, "", label)
+                    row("checkpoint", MARKER, label, "", "")
+                } else {
+                    checkpoint = ""
+                    row("other", MARKER, text, "", "")
+                }
+                next
+            }
+            checkpoint != "" && index($0, ENTRY) != 1 && index($0, IND "\t\t- ") == 1 {
+                text = split_marker(substr($0, length(IND) + 5))
+                if (match(text, /^\(\([^)]+\)\)/)) {
+                    id = substr(text, 3, RLENGTH - 4)
+                    time = substr(text, RLENGTH + 1)
+                    sub(/^[[:space:]]+/, "", time); sub(/[[:space:]]+$/, "", time)
+                    row("reference", MARKER, "", id, time)
+                } else {
+                    row("block", MARKER, text, "", "")
+                }
+                next
+            }
+            checkpoint != "" && index($0, IND "\t\t\t- ") == 1 {
+                text = split_marker(substr($0, length(IND) + 6))
+                row("chore", MARKER, text, "", "")
+            }
         ' "$source_file"
         ;;
 
@@ -391,6 +514,46 @@ case "$verb" in
         fi
 
         require_block || exit 1
+
+        # An entry of the scope carries an id::, which a reference in a segment
+        # points at. It is written here, the one place every entry comes
+        # through, below the entry's own lines and above anything nested under
+        # it. An entry that brings its id keeps it.
+        if [[ "$block" == "Plan/Scope" ]]; then
+            IFS="$us" read -r -a entry_lines <<< "$lines"
+            own=1
+            while (( own < ${#entry_lines[@]} )) && [[ "${entry_lines[own]}" == $'\t  '* ]]; do
+                own=$((own + 1))
+            done
+            entry_id=""
+            for ((i = 1; i < own; i++)); do
+                [[ "${entry_lines[i]}" == $'\t  id:: '* ]] && entry_id="${entry_lines[i]#$'\t  id:: '}"
+            done
+            if [[ -z "$entry_id" ]]; then
+                entry_id=$(uuidgen | tr '[:upper:]' '[:lower:]')
+                id_line=$'\t  id:: '"$entry_id"
+                lines=""
+                for ((i = 0; i < ${#entry_lines[@]}; i++)); do
+                    (( i == own )) && lines+="$us$id_line"
+                    [[ -n "$lines" ]] && lines+="$us"
+                    lines+="${entry_lines[i]}"
+                done
+                (( own == ${#entry_lines[@]} )) && lines+="$us$id_line"
+            fi
+
+            # Where the reference goes is settled before anything is written,
+            # so a refusal leaves the scope as it was.
+            segments=$(read_target segments)
+            segment=$(awk -F'\t' '$1 == "checkpoint" && $3 !~ /^M(0|\$)$/ && $2 != "DONE" { print $3; exit }' <<< "$segments")
+            if [[ -n "$segments" && -z "$segment" ]]; then
+                echo "Error: every segment of the day is confirmed, so nothing more is planned today" >&2
+                echo "  for later: errand capture --backlog \"<text>\"" >&2
+                $owns_copy && rm -f "$target"
+                exit 1
+            fi
+            [[ -n "$segment" ]] && more_edits=true
+        fi
+
         transform '
             function emit(   n, i, a) {
                 n = split(lines, a, SEP)
@@ -403,7 +566,40 @@ case "$verb" in
             }
             { print }
             END { if (inblock && !added) emit() }
-        ' -v lines="$lines" -v SEP="$us"
+        ' -v lines="$lines" -v SEP="$us" || exit 1
+
+        # The reference goes below the segment's last reference, so a block of
+        # chores at the end of the segment stays at its end.
+        if $more_edits; then
+            more_edits=false
+            transform_block "Plan/Segments" '
+                function flush(   i) {
+                    if (!held) return
+                    for (i = 1; i <= n; i++) {
+                        print seg[i]
+                        if (i == last) print IND "\t\t- ((" id "))"
+                    }
+                    held = 0; n = 0
+                }
+                function checkpoint_of(l) {
+                    l = entry_text(l); sub(/ .*$/, "", l)
+                    return l
+                }
+                is_heading($0) { inblock = 1; print; next }
+                inblock && is_block_end($0) { flush(); inblock = 0 }
+                inblock && is_entry($0) {
+                    flush()
+                    if (checkpoint_of($0) == segment) { held = 1; n = 1; last = 1; seg[1] = $0; next }
+                }
+                held {
+                    seg[++n] = $0
+                    if ($0 ~ ("^" IND "\t\t- ((LATER|NOW|DONE|CANCELED) )?\\(\\(")) last = n
+                    next
+                }
+                { print }
+                END { flush() }
+            ' -v segment="$segment" -v id="$entry_id"
+        fi
         ;;
 
     replace)
@@ -514,6 +710,12 @@ case "$verb" in
         fi
         have_block || exit 0
 
+        # An entry of the scope takes its references with it, so none is left
+        # pointing at nothing.
+        ensure_target || exit 1
+        gone_id=$(read_target list | awk -F'\t' -v k="$key" '($2 == k || $4 == k) && $6 != "" { print $6; exit }')
+        [[ -n "$gone_id" ]] && more_edits=true
+
         # Selected by task key, or by its exact text when it has no [[page]] to
         # be keyed by. Anything indented under the entry belongs to it and goes
         # too.
@@ -526,7 +728,17 @@ case "$verb" in
                 else next
             }
             { print }
-        ' -v key="$key"
+        ' -v key="$key" || exit 1
+
+        if $more_edits; then
+            more_edits=false
+            transform_block "Plan/Segments" '
+                is_heading($0) { inblock = 1; print; next }
+                inblock && is_block_end($0) { inblock = 0 }
+                inblock && index($0, "((" id "))") && $0 ~ ("^" IND "\t\t- ") { next }
+                { print }
+            ' -v id="$gone_id"
+        fi
         ;;
 
     *)
