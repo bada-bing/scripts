@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Render a day's journal `## Measurements` block from life_sextant (`sxt`).
 
-The sxt-era successor to db_to_logseq.py. Instead of the legacy health.db, it asks
-`sxt report --json --keys` for the day's recorded values and writes them as
+Asks `sxt report --json --keys` for the day's recorded values and writes them as
 `key:: value` property lines under the journal's `## Measurements` block, which sits
 under `# Observations` beside `## Work`. The journal is a faithful mirror of the store:
 canonical sxt key names, present values only. Only `## Measurements` is replaced, and
 `## Work` is left as it is.
 
-Unlike the old script, this one guarantees the journal exists: a missing-or-empty
+The script guarantees the journal exists: a missing-or-empty
 `journals/YYYY_MM_DD.md` is first materialized from the Logseq `_DAILY_TEMPLATE_`
 (read live from pages/_templates_.md, so editing the template changes new journals),
 so a headless run needs no Logseq-app visit. A journal that exists and has no

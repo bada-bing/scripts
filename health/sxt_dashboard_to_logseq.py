@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """Render the Goals Progress dashboard from life_sextant (`sxt`).
 
-The sxt-era successor to current_status_to_logseq.py + history_to_logseq.py. Instead of
-evaluating goals against the legacy health.db, it asks `sxt report --json` for verdicts
-(goal evaluation now lives in sxt). Writes the `### Current Status` and `### History`
-sections under `## Goals Progress`, fully replacing each on every run — edit sxt's
-health.toml, not the page.
+Asks `sxt report --json` for verdicts, since goal evaluation lives in sxt. Writes the
+`### Current Status` and `### History` sections under `## Goals Progress`, fully replacing
+each on every run — edit sxt's health.toml, not the page.
 
 `sxt` is invoked with DATA_DIR/ENV_DIR so it resolves the same store + config the scheduled
 sync uses. No API tokens needed — `report` only reads the local store.
