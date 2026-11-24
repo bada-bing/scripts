@@ -7,16 +7,25 @@
 # A chore is a class and an errand is an instance, so the page holds classes and
 # nothing on it is ever started, marked or completed.
 #
-# A chore is a top-level block carrying one property, its frequency:
+# A chore is a top-level block carrying two properties: its frequency, the days
+# it is due on, and its day-segment, the segments of such a day it is worked in.
 #
 #   - Triage the Slack activity feed
 #     frequency:: daily
+#     day-segment:: M1, M2
 #   - Review the week
 #     frequency:: weekly friday
+#     day-segment:: M2
 #   - Pay the rent
 #     frequency:: monthly 3rd
+#     day-segment:: M1
 #   - Drain the old backlog page
 #     frequency:: on-demand
+#     day-segment:: M1
+#
+# A chore can be due in more than one segment of a day, so day-segment takes
+# several, separated by commas. For an on-demand chore it says where the chore
+# goes when it is brought into a day.
 #
 # The frequency is a property rather than part of the label because the label is
 # the identity: it groups two sittings of one chore into one entry in the record,
@@ -24,7 +33,8 @@
 # history in two the day the frequency changed.
 #
 # Usage:
-#   errand_chores.sh list          every chore, as label and frequency
+#   errand_chores.sh list          every chore, as label, frequency and
+#                                  day-segment, the segments joined by commas
 #   errand_chores.sh due [DATE]    the labels due on DATE, today by default
 #
 # Whether a chore is due is a pure function of the date and the frequency.
@@ -40,6 +50,7 @@
 # the 31st is not silently skipped in February.
 #
 # A chore with no frequency, or one that cannot be read, is reported and skipped.
+# One with no day-segment is listed with none.
 # The page is configuration, and a line that says nothing is a mistake to see.
 
 set -uo pipefail
@@ -70,7 +81,7 @@ if [[ ! -f "$file" ]]; then
     exit 1
 fi
 
-# label, then frequency. A property sits on the line under the block it belongs
+# label, frequency, then day-segment. A property sits on the line under the block it belongs
 # to, indented to the block's text, which is how Logseq writes one.
 chores() {
     awk '
@@ -79,8 +90,8 @@ chores() {
             if (freq == "")
                 printf "Warning: no frequency, skipped: %s\n", label > "/dev/stderr"
             else
-                print label "\t" freq
-            label = ""; freq = ""
+                print label "\t" freq "\t" segments
+            label = ""; freq = ""; segments = ""
         }
         NR == 1 && /^---$/ { fm = 1; next }
         fm                 { if (/^---$/) fm = 0; next }
@@ -94,6 +105,12 @@ chores() {
             freq = $0
             sub(/^[[:space:]]+frequency::[[:space:]]*/, "", freq)
             sub(/[[:space:]]+$/, "", freq)
+            next
+        }
+        /^[[:space:]]+day-segment::[[:space:]]*/ {
+            segments = $0
+            sub(/^[[:space:]]+day-segment::[[:space:]]*/, "", segments)
+            gsub(/[[:space:]]/, "", segments)
             next
         }
         END { flush() }
@@ -156,7 +173,7 @@ case "$verb" in
             exit 1
         fi
 
-        while IFS=$'\t' read -r label freq; do
+        while IFS=$'\t' read -r label freq _; do
             is_due "$freq" "$day"
             case $? in
                 0) printf '%s\n' "$label" ;;
