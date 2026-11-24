@@ -12,8 +12,9 @@
 # today that is not the current one, which is the open interval. The order is
 # the one journal_work_block.sh agenda gives: the plan's own on a plan without
 # segments, and on a plan with segments what the current segment holds, then
-# its checkpoint, then the segments after it. A checkpoint is confirmed and
-# never worked, so where it comes next the command that confirms it is named.
+# its checkpoint, then the segments after it. A block of chores is named with
+# its segment, as its interval is: M1:Administrivia. A checkpoint is confirmed
+# and never worked, so where it comes next the command that confirms it is named.
 # Until the day is planned, what comes next is planning it. On a plan that is not valid, what comes next is putting it
 # right: journal_work_block.sh validate says what is wrong.
 
@@ -64,6 +65,7 @@ next=$("$SCRIPT_DIR/journal_work_block.sh" agenda 2>/dev/null \
     | awk -F'\t' -v cur="${current:-}" '
         $2 == "checkpoint" { print "work confirm " $1; exit }
         { what = ($2 == "entry" && $3 != "" && $4 ~ /^\[\[/) ? $3 : $4 }
+        $2 == "block" { what = $1 ":" $4 }
         what == cur { next }
         { print what; exit }')
 printf 'next: %s\n' "${next:-nothing left in the plan}"

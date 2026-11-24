@@ -6,8 +6,9 @@
 #
 # No work other than planning starts before the day is planned. The day is planned
 # once today's # Plan holds the planning chore marked DONE, which the assistant
-# writes when it writes the plan I confirmed. On a plan with segments the
-# planning chore is the checkpoint M0, so the day is planned once M0 is confirmed. Until then the planning chore is the
+# writes when it writes the plan I confirmed. On a plan with segments the day is
+# planned once the checkpoint M0 is confirmed, and until then the block of
+# chores of M0, which holds the planning chore, is the only thing that starts. Until then the planning chore is the
 # only thing that starts, so <what> being that chore passes.
 #
 # A dropped planning chore (CANCELED) is not done, so it keeps the day closed.
@@ -24,6 +25,11 @@ planning_chore="Plan the day"
 
 [[ "${1:-}" == "$planning_chore" ]] && exit 0
 
+# The block of chores of M0, as its interval is labelled.
+planning_block=$("$SCRIPT_DIR/journal_work_block.sh" segments 2>/dev/null \
+    | awk -F'\t' '$1 == "block" && $3 == "M0" { print "M0:" $4; exit }')
+[[ -n "$planning_block" && "${1:-}" == "$planning_block" ]] && exit 0
+
 "$SCRIPT_DIR/journal_work_block.sh" list 2>/dev/null \
     | awk -F'\t' -v chore="$planning_chore" '
         $1 == "DONE" && $4 == chore { found = 1 }
@@ -37,5 +43,5 @@ planning_chore="Plan the day"
     ' && exit 0
 
 echo "Error: the day is not planned yet" >&2
-printf "  to plan it: work start '%s'\n" "$planning_chore" >&2
+printf "  to plan it: work start '%s'\n" "${planning_block:-$planning_chore}" >&2
 exit 1

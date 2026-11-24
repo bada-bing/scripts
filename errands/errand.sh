@@ -25,6 +25,8 @@
 #   errand.sh capture --backlog < block
 #   errand.sh pop                        the first backlog errand, into today
 #   errand.sh complete <text>            mark it DONE in today's block
+#   errand.sh complete <text> --checkpoint <name>
+#                                        mark a chore DONE under that checkpoint
 #   errand.sh add-chores                 every chore due today, into today
 #   errand.sh rename <old> <new>         change an errand's text everywhere
 #
@@ -271,9 +273,11 @@ case "$verb" in
     complete)
         opts=()
         args=()
+        checkpoint=""
         while [[ $# -gt 0 ]]; do
             case "$1" in
                 --dry-run) opts+=("$1"); shift ;;
+                --checkpoint) checkpoint="${2:-}"; shift 2 ;;
                 -*)
                     echo "Error: unknown option '$1'" >&2
                     usage >&2
@@ -287,6 +291,27 @@ case "$verb" in
         if [[ -z "$text" || ${#args[@]} -gt 1 ]]; then
             echo "Error: complete takes one errand's exact text, quoted" >&2
             exit 1
+        fi
+
+        # A chore sits in the block of chores of a segment and is addressed by
+        # its text and its checkpoint. With no checkpoint named, an errand of
+        # the plan is meant, and otherwise the chore of the current segment, the
+        # first not confirmed. A chore is never what is being recorded, its
+        # block is, so completing one touches no time.
+        if [[ -n "$checkpoint" ]] || ! today_has "$text"; then
+            segments=$("$JOURNAL" segments)
+            [[ -n "$checkpoint" ]] || checkpoint=$(awk -F'\t' '$1 == "checkpoint" && $2 != "DONE" { print $3; exit }' <<< "$segments")
+            if [[ -n "$checkpoint" ]]; then
+                if ! awk -F'\t' -v c="$checkpoint" -v t="$text" '
+                        $1 == "chore" && $3 == c && $4 == t { found = 1 }
+                        END { exit !found }' <<< "$segments"; then
+                    printf "Error: %s holds no chore reading: %s\n" "$checkpoint" "$text" >&2
+                    echo "  the text must match the chore under the checkpoint exactly" >&2
+                    exit 1
+                fi
+                "$JOURNAL" mark "$text" --checkpoint "$checkpoint" ${opts[@]+"${opts[@]}"} || exit 1
+                exit 0
+            fi
         fi
 
         # Refused before the clock is touched, so a mistyped errand stops nothing.

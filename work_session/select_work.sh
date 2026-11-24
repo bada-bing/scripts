@@ -9,8 +9,9 @@
 # not decided about. Then every other pending task by urgency, then the
 # repositories. The order is the one journal_work_block.sh agenda gives: the
 # plan's own on a plan without segments, and the order of ## Segments on a plan
-# with them, where a block of chores is one row to start. A checkpoint is
-# confirmed and never worked, so it is not offered.
+# with them, where a segment's block of chores is one row to start, named with
+# its segment: M1:Administrivia. A checkpoint is confirmed and never worked, so
+# it is not offered.
 # An item referenced in two segments is offered once, where it comes first.
 #
 # An entry whose text begins with "[[" is a task, and is offered as one when the
@@ -110,12 +111,13 @@ plan() {
     printf '%s\n' "$plan_agenda" \
         | awk -F'\t' 'BEGIN { OFS = "\x1f" }
             # An item two segments reference is one row, where it comes first.
+            $2 == "block" { $4 = $1 ":" $4 }
             { what = ($3 != "" ? $3 : $4) }
             $2 == "checkpoint" || what == "" || seen[what]++ { next }
             { print $2, $3, $4 }' \
         | while IFS=$'\x1f' read -r kind key text; do
             if [[ "$kind" != "entry" ]]; then
-                # A block of chores: started by its text.
+                # A block of chores: started by its segment and its text.
                 row 0 adhoc "$text" "errand" "$text" "" ""
             elif [[ "$text" == "[["* && -n "$key" ]] && is_pending "$key"; then
                 row 0 task "$key" "task" "$key" "$(project_of "$key")" "$(title_of "$key")"

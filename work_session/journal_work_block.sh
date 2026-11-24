@@ -46,6 +46,7 @@
 #   journal_work_block.sh add      < block                 [--block B] [--date D]
 #   journal_work_block.sh mark     <key-or-exact-text>     [--block B] [--date D]
 #   journal_work_block.sh mark     <key-or-exact-text> --segment      [--date D]
+#   journal_work_block.sh mark     <exact-text> --checkpoint <name>   [--date D]
 #   journal_work_block.sh confirm  <checkpoint>                       [--date D]
 #   journal_work_block.sh rename   <exact-text> <new-text> [--block B] [--date D]
 #   journal_work_block.sh remove   <key-or-exact-text>     [--block B] [--date D]
@@ -93,7 +94,7 @@
 #
 #   entry       a reference still open to an entry of the scope that is itself
 #               not done or dropped for today; key and text are the entry's
-#   block       a block of chores with a chore still open, or with none at all
+#   block       a block of chores with a chore still open
 #   checkpoint  the checkpoint itself, after what its segment holds; text is its
 #               label, or its name where it has none
 #
@@ -102,7 +103,10 @@
 #
 # mark writes DONE on an entry, which says it is done for today. With --segment
 # it writes DONE on the entry's reference in the current segment instead and
-# leaves the entry open, for an entry a later segment still holds.
+# leaves the entry open, for an entry a later segment still holds. With
+# --checkpoint it writes DONE on a chore under that checkpoint, a line of the
+# segment's block of chores. A chore is addressed by its text and its
+# checkpoint, since one chore can be due in two segments.
 #
 # confirm writes DONE on a checkpoint and the time on it, as its confirmed::
 # property, which is where a segment ends. A checkpoint is confirmed in order,
@@ -133,6 +137,7 @@ work_file=""
 block="Plan"
 dry_run=false
 in_segment=false
+under=""
 args=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -141,6 +146,7 @@ while [[ $# -gt 0 ]]; do
         --work-file) work_file="${2:-}"; shift 2 ;;
         --dry-run)   dry_run=true; shift ;;
         --segment)   in_segment=true; shift ;;
+        --checkpoint) under="${2:-}"; shift 2 ;;
         *)           args+=("$1"); shift ;;
     esac
 done
@@ -528,8 +534,7 @@ case "$verb" in
                 printf "%s\t%s\t%s\t%s\t%s\n", checkpoint, kind, key, text, id
             }
             function flush_block() {
-                if (held && is_open(block_marker) && (chores == 0 || open_chores > 0))
-                    row("block", "", block, "")
+                if (held && open_chores > 0) row("block", "", block, "")
                 held = 0
             }
             function flush_segment() {
@@ -561,10 +566,10 @@ case "$verb" in
             }
             $1 == "block" {
                 flush_block()
-                held = 1; block = $4; block_marker = $2; chores = 0; open_chores = 0
+                held = 1; block = $4; open_chores = 0
                 next
             }
-            $1 == "chore" { chores++; if (is_open($2)) open_chores++ }
+            $1 == "chore" && is_open($2) { open_chores++ }
             END {
                 if (segmented) { flush_segment(); exit }
                 for (e = 1; e <= n; e++)
@@ -819,6 +824,31 @@ case "$verb" in
         fi
         have_block || { printf 'Error: no %s block on %s\n' "$block" "$day" >&2; exit 1; }
 
+        # A chore under a checkpoint. Settled before anything is written, so a
+        # refusal leaves the plan as it was.
+        if [[ -n "$under" ]]; then
+            ensure_target || exit 1
+            if ! read_target segments | awk -F'\t' -v c="$under" -v k="$key" '
+                    $1 == "chore" && $3 == c && $4 == k { found = 1 }
+                    END { exit !found }'; then
+                refuse "$under holds no chore reading: $key"
+            fi
+            transform_block "Plan/Segments" '
+                is_heading($0) { inblock = 1; print; next }
+                inblock && is_block_end($0) { inblock = 0 }
+                inblock && is_entry($0) {
+                    current = entry_text($0); sub(/ .*$/, "", current)
+                }
+                inblock && !marked && current == checkpoint && index($0, IND "\t\t\t- ") == 1 {
+                    rest = substr($0, length(IND) + 6)
+                    sub(/^(LATER|NOW|DONE|CANCELED) /, "", rest)
+                    if (rest == key) { print IND "\t\t\t- DONE " rest; marked = 1; next }
+                }
+                { print }
+            ' -v checkpoint="$under" -v key="$key"
+            exit $?
+        fi
+
         if ! "$0" list --block "$block" --date "$day" \
                 ${work_file:+--work-file "$work_file"} \
              | awk -F'\t' -v k="$key" '$4 == k || $2 == k { found = 1 }
@@ -904,8 +934,10 @@ case "$verb" in
         problems=$(read_target validate)
         [[ -z "$problems" ]] || refuse "the plan is not valid" "$(sed 's/^/  /' <<< "$problems")"
 
-        open=$(read_target agenda | awk -F'\t' -v c="$checkpoint" '
-            $1 == c && $2 != "checkpoint" { print "  " (($2 == "entry" && $3 != "" && $4 ~ /^\[\[/) ? $3 : $4) }')
+        open=$(awk -F'\t' -v c="$checkpoint" '
+            $1 == "chore" && $3 == c && $2 != "DONE" && $2 != "CANCELED" { print "  " $4 }' <<< "$segments"
+            read_target agenda | awk -F'\t' -v c="$checkpoint" '
+            $1 == c && $2 == "entry" { print "  " (($3 != "" && $4 ~ /^\[\[/) ? $3 : $4) }')
         [[ -z "$open" ]] || refuse "$checkpoint still holds open work" "$open" \
             "  decide each one: done, dropped for today, or moved to a later segment"
 

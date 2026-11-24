@@ -173,9 +173,24 @@ case "$verb" in
         if ! "$SCRIPT_DIR/journal_work_block.sh" list \
              | awk -F'\t' -v k="$label" -v kind="$kind" \
                    '(kind == "task" ? $2 : $4) == k { found = 1 } END { exit !found }'; then
-            printf "Error: %s is not in today's plan\n" "$label" >&2
-            echo "  to stop without marking anything: work stop" >&2
-            exit 1
+            # Not an item of the plan: a segment's block of chores, recorded
+            # under its segment and its text, as in M1:Administrivia. Done on a
+            # block closes the interval and marks nothing: the block is done
+            # once each of its chores is, and those are marked one by one with
+            # errand complete, which records no time.
+            if [[ "$kind" == "task" ]] || ! "$SCRIPT_DIR/journal_work_block.sh" segments \
+                 | awk -F'\t' -v k="$label" '$1 == "block" && $3 ":" $4 == k { found = 1 } END { exit !found }'; then
+                printf "Error: %s is not in today's plan\n" "$label" >&2
+                echo "  to stop without marking anything: work stop" >&2
+                exit 1
+            fi
+            if $in_segment; then
+                echo "Error: --segment is for an item of the plan, and $label is a block of chores" >&2
+                exit 1
+            fi
+            stop_interval ${pass[@]+"${pass[@]}"} || exit $?
+            "$SCRIPT_DIR/report_day.sh"
+            exit 0
         fi
 
         # The segments that still hold the item open, in order, read before
