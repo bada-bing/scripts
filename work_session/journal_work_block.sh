@@ -76,7 +76,8 @@
 # its order: kind, marker, checkpoint, text, id, time. It prints nothing for a
 # plan without segments.
 #
-#   checkpoint  a segment's own line; text is its label, "Plan the day" on M0
+#   checkpoint  a segment's own line; text is its label, where it has one, and
+#               time its confirmed:: property, the time it was confirmed
 #   reference   an entry of the scope worked in the segment; id is the entry's,
 #               and time what the reference carries as orientation
 #   block       any other line of a segment, such as Administrivia
@@ -461,15 +462,27 @@ case "$verb" in
                 }
                 return l
             }
+            # A checkpoint is printed once the line after it is read, since its
+            # confirmed:: property sits there.
+            function flush_checkpoint() {
+                if (held) row("checkpoint", held_marker, label, "", confirmed)
+                held = 0
+            }
             is_heading($0)              { inblock = 1; next }
-            inblock && is_block_end($0) { inblock = 0 }
+            inblock && is_block_end($0) { flush_checkpoint(); inblock = 0 }
             !inblock                    { next }
+            held && index($0, IND "\t  confirmed:: ") == 1 {
+                confirmed = substr($0, length(IND) + 16)
+                sub(/[[:space:]]+$/, "", confirmed)
+                next
+            }
             is_entry($0) {
+                flush_checkpoint()
                 text = split_marker(entry_body($0))
                 if (text ~ /^M([0-9]+|\$)( |$)/) {
                     checkpoint = text; sub(/ .*$/, "", checkpoint)
                     label = text; sub(/^[^ ]+ */, "", label)
-                    row("checkpoint", MARKER, label, "", "")
+                    held = 1; held_marker = MARKER; confirmed = ""
                 } else {
                     checkpoint = ""
                     row("other", MARKER, text, "", "")
@@ -477,6 +490,7 @@ case "$verb" in
                 next
             }
             checkpoint != "" && index($0, ENTRY) != 1 && index($0, IND "\t\t- ") == 1 {
+                flush_checkpoint()
                 text = split_marker(substr($0, length(IND) + 5))
                 if (match(text, /^\(\([^)]+\)\)/)) {
                     id = substr(text, 3, RLENGTH - 4)
@@ -492,6 +506,7 @@ case "$verb" in
                 text = split_marker(substr($0, length(IND) + 6))
                 row("chore", MARKER, text, "", "")
             }
+            END { flush_checkpoint() }
         ' "$source_file"
         ;;
 
