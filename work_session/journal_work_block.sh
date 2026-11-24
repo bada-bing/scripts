@@ -243,10 +243,16 @@ show_diff() {
 # Finding the heading sets IND, the heading's indent, and ENTRY, what an entry
 # of the block opens with.
 read -r -d '' AWK_PRELUDE <<'PRELUDE'
+# A property of the file's first block when that block has lost its bullet:
+# Logseq writes it at column 0, as "collapsed:: true" under a folded "# Plan".
+# It belongs to that block, so it neither closes a block nor a path's heading.
+function is_bare_property(l) { return l ~ /^[A-Za-z0-9_.-]+:: / }
+
 # Called on every line, since it also follows which of the path's headings the
 # line sits under: OPEN counts them, and a line further out closes the rest.
 function is_heading(l,   body, depth) {
     if (!NPARTS) NPARTS = split(BLOCK, PARTS, "/")
+    if (is_bare_property(l)) return 0
     body = l
     sub(/^\t*/, "", body)
     depth = length(l) - length(body)
@@ -269,6 +275,7 @@ function is_heading(l,   body, depth) {
 # heading's depth or above. A property of the heading, indented by spaces, and
 # an empty line both stay inside.
 function is_block_end(l,   body) {
+    if (is_bare_property(l)) return 0
     body = l
     sub(/^\t*/, "", body)
     return length(l) - length(body) <= length(IND) && body ~ /^[^[:space:]]/
