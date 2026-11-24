@@ -68,6 +68,11 @@
 # errand it becomes is an instance, so from that moment nothing distinguishes it
 # from one captured by hand: it is worked, completed and swept the same way.
 #
+# On a plan with segments a chore stays a chore: it goes into the Administrivia
+# block of each segment its definition names as day-segment::, and into none
+# whose checkpoint is confirmed, since a missed cycle is skipped rather than
+# owed. A chore whose definition names no segment is reported and left out.
+#
 # A chore already in today's block is skipped, so running add-chores twice is
 # running it once and nothing has to remember whether it ran. That is not
 # tidiness: an errand is addressed by its exact text and a mark lands on every
@@ -366,12 +371,42 @@ case "$verb" in
             trap '[[ -n "${work_file:-}" ]] && rm -f "$work_file"' EXIT
         fi
 
-        while IFS= read -r label; do
-            [[ -n "$label" ]] || continue
-            today_has "$label" ${block_opts[@]+"${block_opts[@]}"} && continue
-            "$JOURNAL" add "$label" ${block_opts[@]+"${block_opts[@]}"} || exit 1
-            printf '%s\n' "$label"
-        done <<< "$due"
+        # On a plan with segments each chore goes into the block of chores of
+        # the segments its definition names. What is printed is what was added.
+        segments=$("$JOURNAL" segments)
+        if [[ -n "$segments" ]]; then
+            defined=$("$CHORES" list) || exit 1
+            while IFS= read -r label; do
+                [[ -n "$label" ]] || continue
+                named=$(awk -F'\t' -v l="$label" '$1 == l { print $3; exit }' <<< "$defined")
+                if [[ -z "$named" ]]; then
+                    printf 'Warning: names no day-segment, left out: %s\n' "$label" >&2
+                    continue
+                fi
+                IFS=',' read -r -a wanted <<< "$named"
+                for checkpoint in "${wanted[@]}"; do
+                    state=$(awk -F'\t' -v c="$checkpoint" '
+                        $1 == "checkpoint" && $3 == c { print ($2 == "DONE" ? "confirmed" : "open"); exit }' <<< "$segments")
+                    if [[ -z "$state" ]]; then
+                        printf 'Warning: the plan has no %s, left out there: %s\n' "$checkpoint" "$label" >&2
+                        continue
+                    fi
+                    [[ "$state" == "confirmed" ]] && continue
+                    awk -F'\t' -v c="$checkpoint" -v t="$label" '
+                        $1 == "chore" && $3 == c && $4 == t { found = 1 }
+                        END { exit !found }' <<< "$segments" && continue
+                    "$JOURNAL" add-chore "$label" --checkpoint "$checkpoint" ${block_opts[@]+"${block_opts[@]}"} || exit 1
+                    printf '%s\t%s\n' "$checkpoint" "$label"
+                done
+            done <<< "$due"
+        else
+            while IFS= read -r label; do
+                [[ -n "$label" ]] || continue
+                today_has "$label" ${block_opts[@]+"${block_opts[@]}"} && continue
+                "$JOURNAL" add "$label" ${block_opts[@]+"${block_opts[@]}"} || exit 1
+                printf '%s\n' "$label"
+            done <<< "$due"
+        fi
 
         if $dry_run; then
             "$JOURNAL" diff ${block_opts[@]+"${block_opts[@]}"}

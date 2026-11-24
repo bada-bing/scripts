@@ -47,6 +47,7 @@
 #   journal_work_block.sh mark     <key-or-exact-text>     [--block B] [--date D]
 #   journal_work_block.sh mark     <key-or-exact-text> --segment      [--date D]
 #   journal_work_block.sh mark     <exact-text> --checkpoint <name>   [--date D]
+#   journal_work_block.sh add-chore <text> --checkpoint <name>        [--date D]
 #   journal_work_block.sh confirm  <checkpoint>                       [--date D]
 #   journal_work_block.sh rename   <exact-text> <new-text> [--block B] [--date D]
 #   journal_work_block.sh remove   <key-or-exact-text>     [--block B] [--date D]
@@ -107,6 +108,11 @@
 # --checkpoint it writes DONE on a chore under that checkpoint, a line of the
 # segment's block of chores. A chore is addressed by its text and its
 # checkpoint, since one chore can be due in two segments.
+#
+# add-chore puts a chore into the Administrivia block of a segment, the block
+# its chores sit in, at the end of the segment. The block is written when the
+# segment has none. A chore the segment already holds is left as it is,
+# whatever its marker, so adding it twice is adding it once.
 #
 # confirm writes DONE on a checkpoint and the time on it, as its confirmed::
 # property, which is where a segment ends. A checkpoint is confirmed in order,
@@ -905,6 +911,64 @@ case "$verb" in
             }
             { print }
         ' -v key="$key"
+        ;;
+
+    add-chore)
+        text="${args[0]:-}"
+        if [[ -z "$text" || -z "$under" ]]; then
+            echo "Usage: $(basename "$0") add-chore <text> --checkpoint <name>" >&2
+            exit 1
+        fi
+        have_block || { printf 'Error: no journal on %s\n' "$day" >&2; exit 1; }
+        ensure_target || exit 1
+
+        segments=$(read_target segments)
+        awk -F'\t' -v c="$under" '$1 == "checkpoint" && $3 == c { found = 1 } END { exit !found }' <<< "$segments" \
+            || refuse "the plan on $day has no checkpoint $under"
+        if awk -F'\t' -v c="$under" -v t="$text" '
+                $1 == "chore" && $3 == c && $4 == t { found = 1 }
+                END { exit !found }' <<< "$segments"; then
+            $owns_copy && rm -f "$target"
+            exit 0
+        fi
+
+        # The segment is held until its end is seen, since the chore goes
+        # below the last chore of its block, or below everything else the
+        # segment holds when the block has to be written.
+        transform_block "Plan/Segments" '
+            function flush(   i, at, last) {
+                if (!held) return
+                at = 0
+                for (i = 2; i <= n; i++) {
+                    line = seg[i]
+                    if (index(line, IND "\t\t- ") != 1) continue
+                    line = substr(line, length(IND) + 5)
+                    sub(/^(LATER|NOW|DONE|CANCELED) /, "", line)
+                    if (line == name) at = i
+                }
+                last = at
+                for (i = at + 1; at && i <= n && index(seg[i], IND "\t\t\t") == 1; i++) last = i
+                for (i = 1; i <= n; i++) {
+                    print seg[i]
+                    if (at && i == last) print IND "\t\t\t- " text
+                }
+                if (!at) {
+                    print IND "\t\t- " name
+                    print IND "\t\t\t- " text
+                }
+                held = 0; n = 0
+            }
+            is_heading($0) { inblock = 1; print; next }
+            inblock && is_block_end($0) { flush(); inblock = 0 }
+            inblock && is_entry($0) {
+                flush()
+                current = entry_text($0); sub(/ .*$/, "", current)
+                if (current == checkpoint) { held = 1; n = 1; seg[1] = $0; next }
+            }
+            held { seg[++n] = $0; next }
+            { print }
+            END { flush() }
+        ' -v checkpoint="$under" -v text="$text" -v name="Administrivia"
         ;;
 
     confirm)
