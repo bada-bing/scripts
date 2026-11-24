@@ -8,10 +8,13 @@
 # The time worked is every interval recorded today, the open one up to now. The
 # working time is the working-time:: property of [[SOA/Daily/DoD]].
 #
-# Nothing here is written anywhere. What comes next is the first item of today's
-# # Plan that is not done or dropped for today and is not the current one, which
-# is the open interval. Until the day is planned, what comes next
-# is planning it. On a plan that is not valid, what comes next is putting it
+# Nothing here is written anywhere. What comes next is the first item still open
+# today that is not the current one, which is the open interval. The order is
+# the one journal_work_block.sh agenda gives: the plan's own on a plan without
+# segments, and on a plan with segments what the current segment holds, then
+# its checkpoint, then the segments after it. A checkpoint is confirmed and
+# never worked, so where it comes next the command that confirms it is named.
+# Until the day is planned, what comes next is planning it. On a plan that is not valid, what comes next is putting it
 # right: journal_work_block.sh validate says what is wrong.
 
 set -uo pipefail
@@ -43,7 +46,10 @@ printf 'worked today: %s%s\n' "$(spell "$worked")" "${working:+ of $working}"
 
 IFS=$'\t' read -r kind current <<< "$("$SCRIPT_DIR/get_active_identity.sh")"
 
-if [[ "${current:-}" != "Plan the day" ]] && ! "$SCRIPT_DIR/refuse_if_unplanned.sh" 2>/dev/null; then
+# On a plan with segments the planning is what M0 holds, so the agenda below
+# says what comes next before M0 is confirmed too.
+segmented=$("$SCRIPT_DIR/journal_work_block.sh" segments 2>/dev/null | head -1)
+if [[ -z "$segmented" && "${current:-}" != "Plan the day" ]] && ! "$SCRIPT_DIR/refuse_if_unplanned.sh" 2>/dev/null; then
     echo "next: Plan the day"
     exit 0
 fi
@@ -54,10 +60,10 @@ if [[ -n "$problem" ]]; then
     exit 0
 fi
 
-next=$("$SCRIPT_DIR/journal_work_block.sh" list 2>/dev/null \
+next=$("$SCRIPT_DIR/journal_work_block.sh" agenda 2>/dev/null \
     | awk -F'\t' -v cur="${current:-}" '
-        $1 == "DONE" || $1 == "CANCELED" || $4 == "" { next }
-        { what = ($2 != "" && $4 ~ /^\[\[/) ? $2 : $4 }
+        $2 == "checkpoint" { print "work confirm " $1; exit }
+        { what = ($2 == "entry" && $3 != "" && $4 ~ /^\[\[/) ? $3 : $4 }
         what == cur { next }
         { print what; exit }')
 printf 'next: %s\n' "${next:-nothing left in the plan}"

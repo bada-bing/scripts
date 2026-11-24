@@ -16,6 +16,10 @@
 #   work.sh log <what> <time> <duration> [--date D]  record finished work
 #   work.sh plan <task-key | "<errand>">  add it at the end of today's plan
 #   work.sh done                         stop, then mark the item done for today
+#   work.sh done --segment               stop, then mark it done in the current
+#                                        segment only
+#   work.sh confirm <checkpoint>         confirm a checkpoint of the day, which
+#                                        closes its segment, and commit the journal
 #   work.sh stop                         close the interval at its exact time,
 #                                        render the day
 #   work.sh round [<day>]                round the day's intervals to the quarter
@@ -40,6 +44,10 @@ Usage:
   work plan "<errand>"        add the errand there, through errand capture
   work done                   stop as work stop does, then mark the item done
                               for today
+  work done --segment         stop, then mark the item done in the current
+                              segment only, for one a later segment still holds
+  work confirm <checkpoint>   confirm a checkpoint, M0 to M$, once nothing in
+                              its segment is open, and commit the day's journal
   work stop                   offer to close the task's discussion, then close
                               the interval at its exact time
   work round [<day>]          round the day's intervals to the nearest quarter,
@@ -137,10 +145,22 @@ case "$verb" in
     # up before anything is stopped, so a refusal leaves the interval running and
     # the plan as it was. An errand is marked by errand complete, the only writer
     # of errands, which finds the interval already closed and touches no time.
+    #
+    # On a plan with segments, done for today skips the item's references in
+    # every later segment, so done names the segments that still held it, since
+    # --segment may have been meant. With --segment only the reference in the
+    # current segment, the first not confirmed, is marked and the item stays
+    # open for the segments after it.
     done)
         shift
+        in_segment=false
+        pass=()
         for arg in "$@"; do
-            [[ "$arg" == --dry-run ]] || { echo "Error: unknown option $arg" >&2; exit 1; }
+            case "$arg" in
+                --dry-run) pass+=("$arg") ;;
+                --segment) in_segment=true ;;
+                *)         echo "Error: unknown option $arg" >&2; exit 1 ;;
+            esac
         done
 
         IFS=$'\t' read -r kind label <<< "$("$SCRIPT_DIR/get_active_identity.sh")"
@@ -158,13 +178,90 @@ case "$verb" in
             exit 1
         fi
 
-        stop_interval "$@" || exit $?
+        # The segments that still hold the item open, in order, read before
+        # anything is marked. The first row of the agenda is always in the
+        # current segment.
+        agenda=$("$SCRIPT_DIR/journal_work_block.sh" agenda)
+        current=$(awk -F'\t' 'NR == 1 { print $1 }' <<< "$agenda")
+        holding=$(awk -F'\t' -v k="$label" -v kind="$kind" \
+            '$2 == "entry" && (kind == "task" ? $3 : $4) == k { print $1 }' <<< "$agenda")
 
-        if [[ "$kind" == "task" ]]; then
-            "$SCRIPT_DIR/journal_work_block.sh" mark "$label" "$@"
+        if $in_segment; then
+            if [[ -z "$current" ]]; then
+                echo "Error: today's plan has no segments" >&2
+                echo "  to mark it done for today: work done" >&2
+                exit 1
+            fi
+            if ! grep -qxF -- "$current" <<< "$holding"; then
+                printf 'Error: %s holds no open reference to %s\n' "$current" "$label" >&2
+                echo "  to mark it done for today: work done" >&2
+                echo "  to stop without marking anything: work stop" >&2
+                exit 1
+            fi
+        fi
+
+        stop_interval ${pass[@]+"${pass[@]}"} || exit $?
+
+        if $in_segment; then
+            "$SCRIPT_DIR/journal_work_block.sh" mark "$label" --segment ${pass[@]+"${pass[@]}"}
+        elif [[ "$kind" == "task" ]]; then
+            "$SCRIPT_DIR/journal_work_block.sh" mark "$label" ${pass[@]+"${pass[@]}"}
         else
-            "$SCRIPT_DIR/../errands/errand.sh" complete "$label" "$@"
+            "$SCRIPT_DIR/../errands/errand.sh" complete "$label" ${pass[@]+"${pass[@]}"}
         fi || exit $?
+
+        # The first segment holding the item is the one it was worked in; the
+        # ones after it are skipped from here on.
+        later=$(awk 'NR > 1' <<< "$holding" | paste -sd, - | sed 's/,/, /g')
+        if ! $in_segment && [[ -n "$later" ]]; then
+            printf '%s still referenced %s, which is skipped there now that it is done for today\n' "$later" "$label"
+            echo "  if only its part in this segment is done, work done --segment was meant"
+        fi
+        "$SCRIPT_DIR/report_day.sh"
+        ;;
+
+    # A checkpoint is a decision and never work: it is confirmed, not started,
+    # and records no time. Confirming writes DONE and the time on it, and commits
+    # the day's journal, so the plan as it stood at each checkpoint is in the
+    # knowledge base's history. Nothing is being recorded while a checkpoint is
+    # confirmed, so the time on it never falls inside an interval.
+    confirm)
+        shift
+        checkpoint=""
+        pass=()
+        for arg in "$@"; do
+            case "$arg" in
+                --dry-run) pass+=("$arg") ;;
+                -*)        echo "Error: unknown option $arg" >&2; exit 1 ;;
+                *)         checkpoint="$arg" ;;
+            esac
+        done
+        if [[ -z "$checkpoint" ]]; then
+            echo "Usage: work confirm <checkpoint>" >&2
+            exit 1
+        fi
+
+        IFS=$'\t' read -r kind label <<< "$("$SCRIPT_DIR/get_active_identity.sh")"
+        if [[ "$(timew get dom.active 2>/dev/null || true)" == "1" ]]; then
+            printf 'Error: %s is still being recorded\n' "${label:-something}" >&2
+            echo "  stop it first: work done, or work stop" >&2
+            exit 1
+        fi
+
+        "$SCRIPT_DIR/journal_work_block.sh" confirm "$checkpoint" ${pass[@]+"${pass[@]}"} || exit $?
+
+        graph="${LOGSEQ_GRAPH_PATH:-$HOME/Documents/Logseq/KB}"
+        day=$("$SCRIPT_DIR/working_day.sh")
+        file="journals/${day//-/_}.md"
+        subject="day checkpoint: $checkpoint of $day"
+        if [[ ${#pass[@]} -gt 0 ]]; then
+            printf 'would: commit %s as "%s"\n' "$file" "$subject" >&2
+        elif [[ -n "$(git -C "$graph" status --porcelain -- "$file" 2>/dev/null)" ]]; then
+            git -C "$graph" add -- "$file" \
+                && git -C "$graph" commit -q -m "$subject" -- "$file" \
+                && printf 'committed: %s\n' "$subject" \
+                || { echo "Error: could not commit $file" >&2; exit 1; }
+        fi
         "$SCRIPT_DIR/report_day.sh"
         ;;
 

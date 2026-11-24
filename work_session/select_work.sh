@@ -4,9 +4,14 @@
 # repository with no task attached. All of them live in one list, because
 # narrowing to the wrong kind first is how you miss the thing you wanted.
 #
-# The items of today's # Plan come first, in the order of their blocks - that
-# order is the prioritisation, while urgency is a computation for everything not
-# decided about. Then every other pending task by urgency, then the repositories.
+# What is still open in today's # Plan comes first, in the order it is worked -
+# that order is the prioritisation, while urgency is a computation for everything
+# not decided about. Then every other pending task by urgency, then the
+# repositories. The order is the one journal_work_block.sh agenda gives: the
+# plan's own on a plan without segments, and the order of ## Segments on a plan
+# with them, where a block of chores is one row to start. A checkpoint is
+# confirmed and never worked, so it is not offered.
+# An item referenced in two segments is offered once, where it comes first.
 #
 # An entry whose text begins with "[[" is a task, and is offered as one when the
 # page behind the link has a pending task. Otherwise it is shown dimmed and not
@@ -43,6 +48,7 @@ tasks_only=false
 
 pending_tasks=$(task status:pending export 2>/dev/null)
 plan_entries=$("$SCRIPT_DIR/journal_work_block.sh" list 2>/dev/null)
+plan_agenda=$("$SCRIPT_DIR/journal_work_block.sh" agenda 2>/dev/null)
 
 # The keys of the tasks the plan holds, so urgency does not offer them twice.
 plan_keys=$(awk -F'\t' '$2 != "" && $4 ~ /^\[\[/ { print $2 }' <<< "$plan_entries")
@@ -93,22 +99,25 @@ row() {
     printf '%s\t%s\t%s\t%s\n' "$rank" "$kind" "$answer" "$display"
 }
 
-# The items of today's plan, in the order of their blocks.
+# What is still open in today's plan, in the order it is worked. Done or dropped
+# for today is what takes an item out of the picker, and agenda leaves those out.
 #
-# list separates its fields with tabs, and bash treats a tab as whitespace in IFS -
+# agenda separates its fields with tabs, and bash treats a tab as whitespace in IFS -
 # leading ones are stripped and runs of them collapse, so an entry with an empty
 # field would arrive shifted a column to the left. A unit separator does not
 # collapse, which is why the fields are handed over on one.
 plan() {
-    printf '%s\n' "$plan_entries" \
-        | awk -F'\t' 'BEGIN { OFS = "\x1f" } { print $1, $2, $4 }' \
-        | while IFS=$'\x1f' read -r marker key text; do
-            [[ -z "$text" ]] && continue
-            # Done or dropped for today is what takes an item out of the picker,
-            # so one is dropped rather than shown in a shade meaning nothing.
-            [[ "$marker" == "DONE" || "$marker" == "CANCELED" ]] && continue
-
-            if [[ "$text" == "[["* && -n "$key" ]] && is_pending "$key"; then
+    printf '%s\n' "$plan_agenda" \
+        | awk -F'\t' 'BEGIN { OFS = "\x1f" }
+            # An item two segments reference is one row, where it comes first.
+            { what = ($3 != "" ? $3 : $4) }
+            $2 == "checkpoint" || what == "" || seen[what]++ { next }
+            { print $2, $3, $4 }' \
+        | while IFS=$'\x1f' read -r kind key text; do
+            if [[ "$kind" != "entry" ]]; then
+                # A block of chores: started by its text.
+                row 0 adhoc "$text" "errand" "$text" "" ""
+            elif [[ "$text" == "[["* && -n "$key" ]] && is_pending "$key"; then
                 row 0 task "$key" "task" "$key" "$(project_of "$key")" "$(title_of "$key")"
             elif [[ "$text" == "[["* ]]; then
                 # Dimmed, not hidden: a link to a page with no pending task is

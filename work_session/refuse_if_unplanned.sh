@@ -6,7 +6,8 @@
 #
 # No work other than planning starts before the day is planned. The day is planned
 # once today's # Plan holds the planning chore marked DONE, which the assistant
-# writes when it writes the plan I confirmed. Until then the planning chore is the
+# writes when it writes the plan I confirmed. On a plan with segments the
+# planning chore is the checkpoint M0, so the day is planned once M0 is confirmed. Until then the planning chore is the
 # only thing that starts, so <what> being that chore passes.
 #
 # A dropped planning chore (CANCELED) is not done, so it keeps the day closed.
@@ -26,6 +27,12 @@ planning_chore="Plan the day"
 "$SCRIPT_DIR/journal_work_block.sh" list 2>/dev/null \
     | awk -F'\t' -v chore="$planning_chore" '
         $1 == "DONE" && $4 == chore { found = 1 }
+        END { exit !found }
+    ' && exit 0
+
+"$SCRIPT_DIR/journal_work_block.sh" segments 2>/dev/null \
+    | awk -F'\t' '
+        $1 == "checkpoint" && $3 == "M0" && $2 == "DONE" { found = 1 }
         END { exit !found }
     ' && exit 0
 

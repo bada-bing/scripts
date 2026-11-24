@@ -39,11 +39,14 @@
 # Usage:
 #   journal_work_block.sh list                            [--block B] [--date D]
 #   journal_work_block.sh segments                                    [--date D]
+#   journal_work_block.sh agenda                                      [--date D]
 #   journal_work_block.sh validate                                    [--date D]
 #   journal_work_block.sh annotate <key> <text>            [--block B] [--date D]
 #   journal_work_block.sh add      <text>                  [--block B] [--date D]
 #   journal_work_block.sh add      < block                 [--block B] [--date D]
 #   journal_work_block.sh mark     <key-or-exact-text>     [--block B] [--date D]
+#   journal_work_block.sh mark     <key-or-exact-text> --segment      [--date D]
+#   journal_work_block.sh confirm  <checkpoint>                       [--date D]
 #   journal_work_block.sh rename   <exact-text> <new-text> [--block B] [--date D]
 #   journal_work_block.sh remove   <key-or-exact-text>     [--block B] [--date D]
 #   journal_work_block.sh replace  <line>...               [--block B] [--date D]
@@ -80,6 +83,32 @@
 #   chore       a line of such a block
 #   other       a line of "## Segments" that is no checkpoint
 #
+# agenda prints what is still open today in the order it is worked, as TSV:
+# checkpoint, kind, key, text, id. It is the one reading of that order, whatever
+# the plan's shape, so a caller asks what comes next and never where it is
+# written. A plan without segments gives its entries not done or dropped for
+# today, in the order of their blocks, with no checkpoint. A plan with segments
+# gives, for each checkpoint not confirmed, in the order of "## Segments":
+#
+#   entry       a reference still open to an entry of the scope that is itself
+#               not done or dropped for today; key and text are the entry's
+#   block       a block of chores with a chore still open, or with none at all
+#   checkpoint  the checkpoint itself, after what its segment holds; text is its
+#               label, or its name where it has none
+#
+# So the first row is always in the current segment, the first not confirmed,
+# and an entry referenced in two segments is printed in both.
+#
+# mark writes DONE on an entry, which says it is done for today. With --segment
+# it writes DONE on the entry's reference in the current segment instead and
+# leaves the entry open, for an entry a later segment still holds.
+#
+# confirm writes DONE on a checkpoint and the time on it, as its confirmed::
+# property, which is where a segment ends. A checkpoint is confirmed in order,
+# on a valid plan, once nothing in its segment is open: every reference is done,
+# dropped or moved to a later segment, and every chore done or dropped.
+# Otherwise it is refused, naming what is open.
+#
 # Dry runs work by applying the real edits to a working copy and diffing it
 # against the journal, so what is shown is what would happen - not a guess.
 #
@@ -102,6 +131,7 @@ date_arg=""
 work_file=""
 block="Plan"
 dry_run=false
+in_segment=false
 args=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -109,6 +139,7 @@ while [[ $# -gt 0 ]]; do
         --block)     block="${2:-}"; shift 2 ;;
         --work-file) work_file="${2:-}"; shift 2 ;;
         --dry-run)   dry_run=true; shift ;;
+        --segment)   in_segment=true; shift ;;
         *)           args+=("$1"); shift ;;
     esac
 done
@@ -350,6 +381,14 @@ read_target() {
     "$0" "$1" --date "$day" --work-file "$target"
 }
 
+# Refuses a verb before it has written anything, discarding a dry run's copy.
+refuse() {
+    printf 'Error: %s\n' "$1" >&2
+    [[ $# -gt 1 ]] && printf '%s\n' "${@:2}" >&2
+    $owns_copy && rm -f "$target"
+    exit 1
+}
+
 case "$verb" in
     list)
         # A working copy is read when one exists, so a caller mid-sequence sees
@@ -454,6 +493,69 @@ case "$verb" in
                 row("chore", MARKER, text, "", "")
             }
         ' "$source_file"
+        ;;
+
+    agenda)
+        source_file="$journal"
+        [[ -f "$target" ]] && source_file="$target"
+        [[ -f "$source_file" ]] || exit 0
+
+        opts=(--date "$day")
+        [[ -n "$work_file" ]] && opts+=(--work-file "$work_file")
+
+        # The scope is read first, so a reference finds its entry. A row of the
+        # segments opens with its kind, and a row of the scope with a marker or
+        # nothing. A block is printed once its chores are read, and a checkpoint
+        # once its segment is.
+        awk -F'\t' '
+            function is_open(m) { return m != "DONE" && m != "CANCELED" }
+            function row(kind, key, text, id) {
+                printf "%s\t%s\t%s\t%s\t%s\n", checkpoint, kind, key, text, id
+            }
+            function flush_block() {
+                if (held && is_open(block_marker) && (chores == 0 || open_chores > 0))
+                    row("block", "", block, "")
+                held = 0
+            }
+            function flush_segment() {
+                flush_block()
+                if (checkpoint != "" && !confirmed)
+                    row("checkpoint", "", (label != "" ? label : checkpoint), "")
+                checkpoint = ""
+            }
+            $1 !~ /^(checkpoint|reference|block|chore|other)$/ {
+                if ($4 == "") next
+                n++
+                marker[n] = $1; key[n] = $2; text[n] = $4; id[n] = $6
+                if ($6 != "") at[$6] = n
+                next
+            }
+            { segmented = 1 }
+            $1 == "checkpoint" {
+                flush_segment()
+                checkpoint = $3; label = $4; confirmed = ($2 == "DONE")
+                next
+            }
+            $1 == "other" { flush_segment(); next }
+            checkpoint == "" || confirmed { next }
+            $1 == "reference" {
+                flush_block()
+                e = at[$5]
+                if (e && is_open($2) && is_open(marker[e])) row("entry", key[e], text[e], id[e])
+                next
+            }
+            $1 == "block" {
+                flush_block()
+                held = 1; block = $4; block_marker = $2; chores = 0; open_chores = 0
+                next
+            }
+            $1 == "chore" { chores++; if (is_open($2)) open_chores++ }
+            END {
+                if (segmented) { flush_segment(); exit }
+                for (e = 1; e <= n; e++)
+                    if (is_open(marker[e])) row("entry", key[e], text[e], id[e])
+            }
+        ' <("$0" list "${opts[@]}"; "$0" segments "${opts[@]}")
         ;;
 
     validate)
@@ -710,6 +812,42 @@ case "$verb" in
             exit 1
         fi
 
+        # The reference in the current segment, the first not confirmed, is
+        # marked and the entry is left open. Everything is settled before
+        # anything is written, so a refusal leaves the plan as it was.
+        if $in_segment; then
+            ensure_target || exit 1
+            segments=$(read_target segments)
+            [[ -n "$segments" ]] || refuse "the plan on $day has no segments"
+            segment=$(awk -F'\t' '$1 == "checkpoint" && $2 != "DONE" { print $3; exit }' <<< "$segments")
+            [[ -n "$segment" ]] || refuse "every segment of the day is confirmed"
+            entry_id=$(read_target list | awk -F'\t' -v k="$key" '($2 == k || $4 == k) { print $6; exit }')
+            if [[ -z "$entry_id" ]] || ! awk -F'\t' -v s="$segment" -v id="$entry_id" '
+                    $1 == "reference" && $3 == s && $5 == id && $2 != "DONE" && $2 != "CANCELED" { found = 1 }
+                    END { exit !found }' <<< "$segments"; then
+                refuse "$segment holds no open reference to $key"
+            fi
+
+            transform_block "Plan/Segments" '
+                is_heading($0) { inblock = 1; print; next }
+                inblock && is_block_end($0) { inblock = 0 }
+                inblock && is_entry($0) {
+                    current = entry_text($0); sub(/ .*$/, "", current)
+                }
+                inblock && !marked && current == segment && index($0, IND "\t\t- ") == 1 {
+                    rest = substr($0, length(IND) + 5)
+                    if (rest ~ /^(DONE|CANCELED) /) { print; next }
+                    sub(/^(LATER|NOW) /, "", rest)
+                    if (index(rest, "((" id "))") == 1) {
+                        print IND "\t\t- DONE " rest
+                        marked = 1; next
+                    }
+                }
+                { print }
+            ' -v segment="$segment" -v id="$entry_id"
+            exit $?
+        fi
+
         transform '
             is_heading($0) { inblock = 1; print; next }
             inblock && is_block_end($0) { inblock = 0 }
@@ -722,6 +860,55 @@ case "$verb" in
             }
             { print }
         ' -v key="$key"
+        ;;
+
+    confirm)
+        checkpoint="${args[0]:-}"
+        if [[ -z "$checkpoint" ]]; then
+            echo "Usage: $(basename "$0") confirm <checkpoint>" >&2
+            exit 1
+        fi
+        have_block || { printf 'Error: no journal on %s\n' "$day" >&2; exit 1; }
+        ensure_target || exit 1
+
+        # Everything is settled before anything is written, so a refusal leaves
+        # the plan as it was.
+        segments=$(read_target segments)
+        [[ -n "$segments" ]] || refuse "the plan on $day has no segments"
+        state=$(awk -F'\t' -v c="$checkpoint" '
+            $1 == "checkpoint" && $3 == c { print ($2 == "DONE" ? "confirmed" : "open"); exit }' <<< "$segments")
+        [[ -n "$state" ]] || refuse "the plan on $day has no checkpoint $checkpoint"
+        if [[ "$state" == "confirmed" ]]; then
+            printf '%s is already confirmed\n' "$checkpoint"
+            $owns_copy && rm -f "$target"
+            exit 0
+        fi
+        first=$(awk -F'\t' '$1 == "checkpoint" && $2 != "DONE" { print $3; exit }' <<< "$segments")
+        [[ "$first" == "$checkpoint" ]] || refuse "$first is confirmed before $checkpoint"
+
+        problems=$(read_target validate)
+        [[ -z "$problems" ]] || refuse "the plan is not valid" "$(sed 's/^/  /' <<< "$problems")"
+
+        open=$(read_target agenda | awk -F'\t' -v c="$checkpoint" '
+            $1 == c && $2 != "checkpoint" { print "  " (($2 == "entry" && $3 != "" && $4 ~ /^\[\[/) ? $3 : $4) }')
+        [[ -z "$open" ]] || refuse "$checkpoint still holds open work" "$open" \
+            "  decide each one: done, dropped for today, or moved to a later segment"
+
+        transform_block "Plan/Segments" '
+            is_heading($0) { inblock = 1; print; next }
+            inblock && is_block_end($0) { inblock = 0 }
+            inblock && is_entry($0) {
+                own = 0
+                name = entry_text($0); sub(/ .*$/, "", name)
+                if (name == checkpoint) {
+                    print ENTRY "DONE " entry_text($0)
+                    print IND "\t  confirmed:: " at
+                    own = 1; next
+                }
+            }
+            inblock && own && index($0, IND "\t  confirmed:: ") == 1 { next }
+            { print }
+        ' -v checkpoint="$checkpoint" -v at="$(date '+%H:%M')"
         ;;
 
     rename)
