@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Open Logseq pages in a dedicated, reusable split pane in the current tmux
-# window — same pattern as review_diff.sh: one pane per window (tagged via
-# pane title), respawned in place instead of piling up new splits.
+# window: one pane per window (tagged via pane title), respawned in place
+# instead of piling up new splits.
 #
 # The pane runs an fzf picker over pages/ and journals/ (most recently
 # modified first), opens the selection in nvim, and returns to the picker
