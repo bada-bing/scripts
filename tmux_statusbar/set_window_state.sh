@@ -9,7 +9,13 @@
 # window-status-format and in choose-tree, and which Tell-Tale reads
 # for its menu-bar marker and its Waiting list.
 #
-# Usage: set_window_state.sh busy|waiting|clear [target-pane]
+# Usage: set_window_state.sh busy|waiting|clear|seen|toggle [target-pane]
+#
+# busy, waiting and clear say what the process is doing, and are what hooks
+# call. seen and toggle are Miki's side of it: seen is called by tmux when a
+# window is switched to, and takes a waiting marker off once the window has
+# stayed in view; toggle is the key binding, which takes any marker off and
+# puts a waiting one on a window that carries none.
 #
 # The target defaults to the calling process's own pane, which is what hooks
 # want. Key bindings pass #{pane_id} explicitly, since run-shell does not
@@ -32,6 +38,41 @@ done
 # Outside tmux there is no window to mark.
 [ -z "$target" ] && exit 0
 
+# How long a window has to stay in view before switching to it counts as
+# having seen it. Cycling past a window on the way to another one is shorter
+# than this, so the windows passed through keep their markers.
+SEEN_DELAY=2
+
+# Whether Miki is looking at the target's window. The marker belongs to the
+# window, so which of its panes is active does not matter here.
+window_in_view() {
+    [ "$(tmux display-message -p -t "$target" \
+        '#{&&:#{window_active},#{session_attached}}' 2>/dev/null)" = "1" ]
+}
+
+# Set by toggle, which marks a window Miki is looking at on purpose.
+keep_in_view=""
+
+case "$state" in
+    seen)
+        # Only a waiting marker is an acknowledgement to give. A busy one
+        # says the process is still running, whoever looks at it.
+        sleep "$SEEN_DELAY"
+        window_in_view || exit 0
+        [ "$(tmux show-option -qvw -t "$target" @window_state 2>/dev/null)" = "waiting" ] || exit 0
+        state="dismiss"
+        ;;
+    toggle)
+        case "$(tmux show-option -qvw -t "$target" @window_state 2>/dev/null)" in
+            busy | waiting) state="dismiss" ;;
+            *)
+                state="waiting"
+                keep_in_view=1
+                ;;
+        esac
+        ;;
+esac
+
 # Claude Code's hooks hand the session's transcript path in on stdin, as
 # "transcript_path" in a JSON object. The window carries it as a user option
 # beside the state, so the discussion view can read what the session says and
@@ -40,7 +81,7 @@ done
 # leaves it as it is. The argument is read rather than $state, which a
 # watched pane turns from waiting into clear below.
 transcript=""
-if [ ! -t 0 ]; then
+if [ ! -t 0 ] && [ "$1" != "seen" ] && [ "$1" != "toggle" ]; then
     transcript=$(sed -n 's/.*"transcript_path":"\([^"]*\)".*/\1/p' | head -1)
 fi
 if [ "$1" = "clear" ]; then
@@ -52,7 +93,7 @@ fi
 # Being asked for attention while Miki is already looking at the pane is not
 # worth a marker - he can see it. Treat that as "seen" and clear instead, so
 # a finished turn in the focused pane does not leave a red window behind.
-if [ "$state" = "waiting" ]; then
+if [ "$state" = "waiting" ] && [ -z "$keep_in_view" ]; then
     watched=$(tmux display-message -p -t "$target" \
         '#{&&:#{pane_active},#{&&:#{window_active},#{session_attached}}}' 2>/dev/null)
     [ "$watched" = "1" ] && state="clear"
@@ -75,7 +116,9 @@ case "$state" in
         tmux set-option -w -t "$target" @window_state waiting 2>/dev/null
         ;;
     *)
-        # Anything else, including no argument, clears the marker.
+        # Anything else, including no argument, clears the marker. Taking
+        # the marker off as seen or toggled lands here too, and leaves the
+        # transcript path on the window, since the session goes on.
         tmux set-option -uw -t "$target" @window_state 2>/dev/null
         state=""
         ;;
