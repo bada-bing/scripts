@@ -11,9 +11,13 @@
 # still running is left alone, and the one before it ends no later than it
 # starts.
 #
-# Timewarrior refuses an overlap at every step, so every edge that moves inward
-# moves first and every edge that moves outward after: the targets never
-# overlap, so neither pass meets an interval in its way.
+# Timewarrior refuses an overlap, and an interval ending before it starts, at
+# every step. So every edge moving earlier moves first, from the first interval
+# to the last and the start before the end. Then every edge moving later, from
+# the last interval to the first and the end before the start. An interval
+# moved past its own end, such as a minute's sitting rounded to the next
+# quarter, never ends before it starts on the way, and no edge meets a
+# neighbour that has yet to move out of its way.
 
 set -uo pipefail
 
@@ -70,17 +74,15 @@ while IFS=$'\t' read -r id label s0 e0 s e; do
 done <<< "$plan"
 $dry_run && exit 0
 
-# Inward first: a start moving later, an end moving earlier. Then outward.
-for pass in inward outward; do
-    while IFS=$'\t' read -r id label s0 e0 s e; do
-        if [[ "$pass" == inward ]]; then
-            if [[ "$s" -gt "$s0" ]]; then timew modify start "@$id" "$(stamp "$s")" :yes >/dev/null || exit 1; fi
-            if [[ "$e" -lt "$e0" ]]; then timew modify end "@$id" "$(stamp "$e")" :yes >/dev/null || exit 1; fi
-        else
-            if [[ "$s" -lt "$s0" ]]; then timew modify start "@$id" "$(stamp "$s")" :yes >/dev/null || exit 1; fi
-            if [[ "$e" -gt "$e0" ]]; then timew modify end "@$id" "$(stamp "$e")" :yes >/dev/null || exit 1; fi
-        fi
-    done <<< "$plan"
-done
+# Earlier first, in order, start before end. Then later, in reverse, end
+# before start.
+while IFS=$'\t' read -r id label s0 e0 s e; do
+    if [[ "$s" -lt "$s0" ]]; then timew modify start "@$id" "$(stamp "$s")" :yes >/dev/null || exit 1; fi
+    if [[ "$e" -lt "$e0" ]]; then timew modify end "@$id" "$(stamp "$e")" :yes >/dev/null || exit 1; fi
+done <<< "$plan"
+while IFS=$'\t' read -r id label s0 e0 s e; do
+    if [[ "$e" -gt "$e0" ]]; then timew modify end "@$id" "$(stamp "$e")" :yes >/dev/null || exit 1; fi
+    if [[ "$s" -gt "$s0" ]]; then timew modify start "@$id" "$(stamp "$s")" :yes >/dev/null || exit 1; fi
+done < <(printf '%s\n' "$plan" | tail -r)
 
 "$SCRIPT_DIR/render_work_actuals.sh" "$day" >/dev/null
