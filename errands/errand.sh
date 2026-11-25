@@ -301,8 +301,10 @@ case "$verb" in
         # A chore sits in the block of chores of a segment and is addressed by
         # its text and its checkpoint. With no checkpoint named, an errand of
         # the plan is meant, and otherwise the chore of the current segment, the
-        # first not confirmed. A chore is never what is being recorded, its
-        # block is, so completing one touches no time.
+        # first not confirmed. A chore is recorded as its block, so completing
+        # one touches no time - unless the open interval carries the chore's
+        # own text, as the planning chore's does. That interval is this chore,
+        # and it is closed as an errand's is.
         if [[ -n "$checkpoint" ]] || ! today_has "$text"; then
             segments=$("$JOURNAL" segments)
             [[ -n "$checkpoint" ]] || checkpoint=$(awk -F'\t' '$1 == "checkpoint" && $2 != "DONE" { print $3; exit }' <<< "$segments")
@@ -313,6 +315,10 @@ case "$verb" in
                     printf "Error: %s holds no chore reading: %s\n" "$checkpoint" "$text" >&2
                     echo "  the text must match the chore under the checkpoint exactly" >&2
                     exit 1
+                fi
+                IFS=$'\t' read -r kind label < <("$ACTIVE" || true)
+                if [[ "${kind:-}" == "adhoc" && "${label:-}" == "$text" ]]; then
+                    "$RECORD" stop ${opts[@]+"${opts[@]}"} || exit 1
                 fi
                 "$JOURNAL" mark "$text" --checkpoint "$checkpoint" ${opts[@]+"${opts[@]}"} || exit 1
                 exit 0
