@@ -146,6 +146,10 @@ case "$verb" in
     # the plan as it was. An errand is marked by errand complete, the only writer
     # of errands, which finds the interval already closed and touches no time.
     #
+    # A chore recorded under its own text, as one standing alone in its segment
+    # is, is not an item of the plan. Done marks it in the first segment not
+    # confirmed that holds it open.
+    #
     # On a plan with segments, done for today skips the item's references in
     # every later segment, so done names the segments that still held it, since
     # --segment may have been meant. With --segment only the reference in the
@@ -173,7 +177,26 @@ case "$verb" in
         if ! "$SCRIPT_DIR/journal_work_block.sh" list \
              | awk -F'\t' -v k="$label" -v kind="$kind" \
                    '(kind == "task" ? $2 : $4) == k { found = 1 } END { exit !found }'; then
-            # Not an item of the plan: a segment's block of chores, recorded
+            # Not an item of the plan: a chore recorded under its own text, as
+            # one standing alone in its segment is. It is marked in the first
+            # segment not confirmed that holds it open, by errand complete,
+            # the writer of chores.
+            chore_in=""
+            [[ "$kind" == "task" ]] || chore_in=$("$SCRIPT_DIR/journal_work_block.sh" segments | awk -F'\t' -v k="$label" '
+                $1 == "checkpoint" { checkpoint = $3; confirmed = ($2 == "DONE"); next }
+                $1 == "chore" && !confirmed && $4 == k && $2 != "DONE" && $2 != "CANCELED" { print checkpoint; exit }')
+            if [[ -n "$chore_in" ]]; then
+                if $in_segment; then
+                    echo "Error: --segment is for an item of the plan, and $label is a chore of $chore_in" >&2
+                    exit 1
+                fi
+                stop_interval ${pass[@]+"${pass[@]}"} || exit $?
+                "$SCRIPT_DIR/../errands/errand.sh" complete "$label" --checkpoint "$chore_in" ${pass[@]+"${pass[@]}"} || exit $?
+                "$SCRIPT_DIR/report_day.sh"
+                exit 0
+            fi
+
+            # Nor a chore: a segment's block of chores, recorded
             # under its segment and its text, as in M1:Administrivia. Done on a
             # block closes the interval and marks nothing: the block is done
             # once each of its chores is, and those are marked one by one with

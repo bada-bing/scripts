@@ -13,7 +13,8 @@
 # the one journal_work_block.sh agenda gives: the plan's own on a plan without
 # segments, and on a plan with segments what the current segment holds, then
 # its checkpoint, then the segments after it. A block of chores is named with
-# its segment, as its interval is: M1:Administrivia. A checkpoint is confirmed
+# its segment, as its interval is: M1:Administrivia, and a chore standing alone
+# by its text. A checkpoint is confirmed
 # and never worked, so where it comes next the command that confirms it is named.
 # Until the day is planned, what comes next is planning it. On a plan that is not valid, what comes next is putting it
 # right: journal_work_block.sh validate says what is wrong.

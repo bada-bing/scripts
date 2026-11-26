@@ -10,8 +10,9 @@
 # repositories. The order is the one journal_work_block.sh agenda gives: the
 # plan's own on a plan without segments, and the order of ## Segments on a plan
 # with them, where a segment's block of chores is one row to start, named with
-# its segment: M1:Administrivia. A checkpoint is confirmed and never worked, so
-# it is not offered.
+# its segment: M1:Administrivia, and a chore standing alone in a segment is a
+# row of its own, started under its text. A checkpoint is confirmed and never
+# worked, so it is not offered.
 # An item referenced in two segments is offered once, where it comes first.
 #
 # An entry whose text begins with "[[" is a task, and is offered as one when the
@@ -116,7 +117,10 @@ plan() {
             $2 == "checkpoint" || what == "" || seen[what]++ { next }
             { print $2, $3, $4 }' \
         | while IFS=$'\x1f' read -r kind key text; do
-            if [[ "$kind" != "entry" ]]; then
+            if [[ "$kind" == "chore" ]]; then
+                # A chore standing alone: started by its text, as an errand is.
+                row 0 adhoc "$text" "chore" "$text" "" ""
+            elif [[ "$kind" != "entry" ]]; then
                 # A block of chores: started by its segment and its text.
                 row 0 adhoc "$text" "errand" "$text" "" ""
             elif [[ "$text" == "[["* && -n "$key" ]] && is_pending "$key"; then
