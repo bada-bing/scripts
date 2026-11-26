@@ -23,8 +23,8 @@
 #
 #   ## Scope     the tasks and errands of the day, a set whose order says nothing
 #   ## Segments  the checkpoints M0, M1, ... M$ in order, each with what its
-#                segment holds: references to entries of the scope, and blocks
-#                of chores
+#                segment holds: references to entries of the scope, chores
+#                standing alone, and the Administrivia block of chores
 #
 # A journal without them holds its entries under "# Plan" itself, in the order
 # they are worked. "Plan" names the entries in either shape, so a caller asks
@@ -47,7 +47,7 @@
 #   journal_work_block.sh mark     <key-or-exact-text>     [--block B] [--date D]
 #   journal_work_block.sh mark     <key-or-exact-text> --segment      [--date D]
 #   journal_work_block.sh mark     <exact-text> --checkpoint <name>   [--date D]
-#   journal_work_block.sh add-chore <text> --checkpoint <name>        [--date D]
+#   journal_work_block.sh add-chore <text> --checkpoint <name> [--alone] [--date D]
 #   journal_work_block.sh confirm  <checkpoint>                       [--date D]
 #   journal_work_block.sh rename   <exact-text> <new-text> [--block B] [--date D]
 #   journal_work_block.sh remove   <key-or-exact-text>     [--block B] [--date D]
@@ -75,16 +75,23 @@
 # segment points at.
 #
 # segments prints the day's segments as TSV, one row per line of the block, in
-# its order: kind, marker, checkpoint, text, id, time. It prints nothing for a
-# plan without segments.
+# its order: kind, marker, checkpoint, text, id, time, block. It prints nothing
+# for a plan without segments.
 #
 #   checkpoint  a segment's own line; text is its label, where it has one, and
 #               time its confirmed:: property, the time it was confirmed
 #   reference   an entry of the scope worked in the segment; id is the entry's,
 #               and time what the reference carries as orientation
-#   block       any other line of a segment, such as Administrivia
-#   chore       a line of such a block
+#   block       the segment's Administrivia block, which holds its chores of
+#               upkeep
+#   chore       a chore; block is the block it sits in, Administrivia, or
+#               empty for a chore standing alone in the segment, which is any
+#               other line of it
 #   other       a line of "## Segments" that is no checkpoint
+#
+# A chore standing alone is worked and recorded under its own text, as an
+# errand is. Whatever is nested under it, or under a reference, belongs to that
+# line and is not read.
 #
 # agenda prints what is still open today in the order it is worked, as TSV:
 # checkpoint, kind, key, text, id. It is the one reading of that order, whatever
@@ -96,6 +103,7 @@
 #   entry       a reference still open to an entry of the scope that is itself
 #               not done or dropped for today; key and text are the entry's
 #   block       a block of chores with a chore still open
+#   chore       a chore standing alone, still open
 #   checkpoint  the checkpoint itself, after what its segment holds; text is its
 #               label, or its name where it has none
 #
@@ -105,14 +113,17 @@
 # mark writes DONE on an entry, which says it is done for today. With --segment
 # it writes DONE on the entry's reference in the current segment instead and
 # leaves the entry open, for an entry a later segment still holds. With
-# --checkpoint it writes DONE on a chore under that checkpoint, a line of the
-# segment's block of chores. A chore is addressed by its text and its
-# checkpoint, since one chore can be due in two segments.
+# --checkpoint it writes DONE on a chore under that checkpoint, in the
+# segment's block of chores or standing alone. A chore is addressed by its text
+# and its checkpoint, since one chore can be due in two segments.
 #
 # add-chore puts a chore into the Administrivia block of a segment, the block
 # its chores sit in, at the end of the segment. The block is written when the
-# segment has none. A chore the segment already holds is left as it is,
-# whatever its marker, so adding it twice is adding it once.
+# segment has none. With --alone the chore stands alone in the segment instead,
+# below its references and the chores standing alone there, above its
+# Administrivia block. A chore the segment already holds, in the block or
+# alone, is left as it is, whatever its marker, so adding it twice is adding it
+# once.
 #
 # confirm writes DONE on a checkpoint and the time on it, as its confirmed::
 # property, which is where a segment ends. A checkpoint is confirmed in order,
@@ -143,6 +154,7 @@ work_file=""
 block="Plan"
 dry_run=false
 in_segment=false
+alone=false
 under=""
 args=()
 while [[ $# -gt 0 ]]; do
@@ -153,6 +165,7 @@ while [[ $# -gt 0 ]]; do
         --dry-run)   dry_run=true; shift ;;
         --segment)   in_segment=true; shift ;;
         --checkpoint) under="${2:-}"; shift 2 ;;
+        --alone)     alone=true; shift ;;
         *)           args+=("$1"); shift ;;
     esac
 done
@@ -169,6 +182,9 @@ if [[ ! "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
 fi
 
 journal="$LOGSEQ_GRAPH_PATH/journals/${day//-/_}.md"
+
+# The line of a segment that holds its chores of upkeep.
+CHORE_BLOCK="Administrivia"
 
 # Where edits land: the journal itself, a copy the caller threads between
 # calls, or a private copy for a one-shot dry run.
@@ -467,11 +483,11 @@ case "$verb" in
         [[ -f "$source_file" ]] || exit 0
 
         # A checkpoint is an entry of the block, a line of its segment sits one
-        # tab deeper and a chore one deeper still. Anything below that belongs
-        # to the line above it and is not read.
-        awk -v BLOCK="Plan/Segments" "$AWK_PRELUDE"'
-            function row(kind, marker, text, id, time) {
-                printf "%s\t%s\t%s\t%s\t%s\t%s\n", kind, marker, checkpoint, text, id, time
+        # tab deeper and a chore of its block of chores one deeper still.
+        # Anything else below that belongs to the line above it and is not read.
+        awk -v BLOCK="Plan/Segments" -v CHORE_BLOCK="$CHORE_BLOCK" "$AWK_PRELUDE"'
+            function row(kind, marker, text, id, time, blk) {
+                printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", kind, marker, checkpoint, text, id, time, blk
             }
             function split_marker(l,   m) {
                 MARKER = ""
@@ -484,7 +500,7 @@ case "$verb" in
             # A checkpoint is printed once the line after it is read, since its
             # confirmed:: property sits there.
             function flush_checkpoint() {
-                if (held) row("checkpoint", held_marker, label, "", confirmed)
+                if (held) row("checkpoint", held_marker, label, "", confirmed, "")
                 held = 0
             }
             is_heading($0)              { inblock = 1; next }
@@ -497,6 +513,7 @@ case "$verb" in
             }
             is_entry($0) {
                 flush_checkpoint()
+                chores_of = ""
                 text = split_marker(entry_body($0))
                 if (text ~ /^M([0-9]+|\$)( |$)/) {
                     checkpoint = text; sub(/ .*$/, "", checkpoint)
@@ -504,7 +521,7 @@ case "$verb" in
                     held = 1; held_marker = MARKER; confirmed = ""
                 } else {
                     checkpoint = ""
-                    row("other", MARKER, text, "", "")
+                    row("other", MARKER, text, "", "", "")
                 }
                 next
             }
@@ -515,15 +532,20 @@ case "$verb" in
                     id = substr(text, 3, RLENGTH - 4)
                     time = substr(text, RLENGTH + 1)
                     sub(/^[[:space:]]+/, "", time); sub(/[[:space:]]+$/, "", time)
-                    row("reference", MARKER, "", id, time)
+                    row("reference", MARKER, "", id, time, "")
+                    chores_of = ""
+                } else if (text == CHORE_BLOCK) {
+                    row("block", MARKER, text, "", "", "")
+                    chores_of = text
                 } else {
-                    row("block", MARKER, text, "", "")
+                    row("chore", MARKER, text, "", "", "")
+                    chores_of = ""
                 }
                 next
             }
-            checkpoint != "" && index($0, IND "\t\t\t- ") == 1 {
+            chores_of != "" && index($0, IND "\t\t\t- ") == 1 {
                 text = split_marker(substr($0, length(IND) + 6))
-                row("chore", MARKER, text, "", "")
+                row("chore", MARKER, text, "", "", chores_of)
             }
             END { flush_checkpoint() }
         ' "$source_file"
@@ -540,7 +562,7 @@ case "$verb" in
         # The scope is read first, so a reference finds its entry. A row of the
         # segments opens with its kind, and a row of the scope with a marker or
         # nothing. A block is printed once its chores are read, and a checkpoint
-        # once its segment is.
+        # once its segment is. A chore standing alone is a row of its own.
         awk -F'\t' '
             function is_open(m) { return m != "DONE" && m != "CANCELED" }
             function row(kind, key, text, id) {
@@ -580,6 +602,11 @@ case "$verb" in
             $1 == "block" {
                 flush_block()
                 held = 1; block = $4; open_chores = 0
+                next
+            }
+            $1 == "chore" && $7 == "" {
+                flush_block()
+                if (is_open($2)) row("chore", "", $4, "")
                 next
             }
             $1 == "chore" && is_open($2) { open_chores++ }
@@ -846,19 +873,28 @@ case "$verb" in
                     END { exit !found }'; then
                 refuse "$under holds no chore reading: $key"
             fi
+            # A line of the segment is a chore standing alone, unless it is a
+            # reference or the block of chores, whose lines are chores too.
             transform_block "Plan/Segments" '
                 is_heading($0) { inblock = 1; print; next }
                 inblock && is_block_end($0) { inblock = 0 }
                 inblock && is_entry($0) {
                     current = entry_text($0); sub(/ .*$/, "", current)
+                    in_chores = 0
                 }
-                inblock && !marked && current == checkpoint && index($0, IND "\t\t\t- ") == 1 {
+                inblock && !marked && current == checkpoint && index($0, IND "\t\t- ") == 1 {
+                    rest = substr($0, length(IND) + 5)
+                    sub(/^(LATER|NOW|DONE|CANCELED) /, "", rest)
+                    in_chores = (rest == name)
+                    if (!in_chores && rest == key && rest !~ /^\(\(/) { print IND "\t\t- DONE " rest; marked = 1; next }
+                }
+                inblock && !marked && current == checkpoint && in_chores && index($0, IND "\t\t\t- ") == 1 {
                     rest = substr($0, length(IND) + 6)
                     sub(/^(LATER|NOW|DONE|CANCELED) /, "", rest)
                     if (rest == key) { print IND "\t\t\t- DONE " rest; marked = 1; next }
                 }
                 { print }
-            ' -v checkpoint="$under" -v key="$key"
+            ' -v checkpoint="$under" -v key="$key" -v name="$CHORE_BLOCK"
             exit $?
         fi
 
@@ -923,7 +959,7 @@ case "$verb" in
     add-chore)
         text="${args[0]:-}"
         if [[ -z "$text" || -z "$under" ]]; then
-            echo "Usage: $(basename "$0") add-chore <text> --checkpoint <name>" >&2
+            echo "Usage: $(basename "$0") add-chore <text> --checkpoint <name> [--alone]" >&2
             exit 1
         fi
         have_block || { printf 'Error: no journal on %s\n' "$day" >&2; exit 1; }
@@ -941,10 +977,34 @@ case "$verb" in
 
         # The segment is held until its end is seen, since the chore goes
         # below the last chore of its block, or below everything else the
-        # segment holds when the block has to be written.
+        # segment holds when the block has to be written. A chore standing
+        # alone goes below the last line of the segment that is not the block,
+        # with what is nested under it, or below the checkpoint and its
+        # properties when there is none.
         transform_block "Plan/Segments" '
+            function flush_alone(   i, at, line, owning) {
+                at = 1
+                for (i = 2; i <= n && index(seg[i], IND "\t  ") == 1; i++) at = i
+                owning = 0
+                for (i = 2; i <= n; i++) {
+                    if (index(seg[i], IND "\t\t- ") == 1) {
+                        line = substr(seg[i], length(IND) + 5)
+                        sub(/^(LATER|NOW|DONE|CANCELED) /, "", line)
+                        owning = (line != name)
+                        if (owning) at = i
+                    } else if (owning && i > at) {
+                        at = i
+                    }
+                }
+                for (i = 1; i <= n; i++) {
+                    print seg[i]
+                    if (i == at) print IND "\t\t- " text
+                }
+                held = 0; n = 0
+            }
             function flush(   i, at, last) {
                 if (!held) return
+                if (alone) { flush_alone(); return }
                 at = 0
                 for (i = 2; i <= n; i++) {
                     line = seg[i]
@@ -975,7 +1035,7 @@ case "$verb" in
             held { seg[++n] = $0; next }
             { print }
             END { flush() }
-        ' -v checkpoint="$under" -v text="$text" -v name="Administrivia"
+        ' -v checkpoint="$under" -v text="$text" -v name="$CHORE_BLOCK" -v alone="$($alone && echo 1 || echo 0)"
         ;;
 
     confirm)
