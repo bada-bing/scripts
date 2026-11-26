@@ -26,7 +26,8 @@
 #   errand.sh pop                        the first backlog errand, into today
 #   errand.sh complete <text>            mark it DONE in today's block
 #   errand.sh complete <text> --checkpoint <name>
-#                                        mark a chore DONE under that checkpoint
+#                                        mark a chore DONE under that checkpoint,
+#                                        in its block or standing alone
 #   errand.sh add-chores                 every chore due today, into today
 #   errand.sh rename <old> <new>         change an errand's text everywhere
 #
@@ -68,10 +69,14 @@
 # errand it becomes is an instance, so from that moment nothing distinguishes it
 # from one captured by hand: it is worked, completed and swept the same way.
 #
-# On a plan with segments a chore stays a chore: it goes into the Administrivia
-# block of each segment its definition names as day-segment::, and into none
-# whose checkpoint is confirmed, since a missed cycle is skipped rather than
-# owed. A chore whose definition names no segment is reported and left out.
+# On a plan with segments a chore stays a chore: it goes into each segment its
+# definition names as day-segment::, and into none whose checkpoint is
+# confirmed, since a missed cycle is skipped rather than owed. A chore whose
+# definition names no segment is reported and left out. Its category:: says
+# where in the segment it goes. A chore of upkeep, administrivia or no
+# category, goes into the segment's Administrivia block, which is worked as one.
+# A chore of any other category stands alone in the segment, below its
+# references, and is worked and recorded under its own text, as an errand is.
 #
 # A chore already in today's block is skipped, so running add-chores twice is
 # running it once and nothing has to remember whether it ran. That is not
@@ -298,13 +303,14 @@ case "$verb" in
             exit 1
         fi
 
-        # A chore sits in the block of chores of a segment and is addressed by
-        # its text and its checkpoint. With no checkpoint named, an errand of
-        # the plan is meant, and otherwise the chore of the current segment, the
-        # first not confirmed. A chore is recorded as its block, so completing
-        # one touches no time - unless the open interval carries the chore's
-        # own text, as the planning chore's does. That interval is this chore,
-        # and it is closed as an errand's is.
+        # A chore sits in a segment, in its block of chores or standing alone,
+        # and is addressed by its text and its checkpoint. With no checkpoint
+        # named, an errand of the plan is meant, and otherwise the chore of the
+        # current segment, the first not confirmed. A chore of the block is
+        # recorded as its block, so completing one touches no time - unless the
+        # open interval carries the chore's own text, as the planning chore's
+        # and a chore standing alone's do. That interval is this chore, and it
+        # is closed as an errand's is.
         if [[ -n "$checkpoint" ]] || ! today_has "$text"; then
             segments=$("$JOURNAL" segments)
             [[ -n "$checkpoint" ]] || checkpoint=$(awk -F'\t' '$1 == "checkpoint" && $2 != "DONE" { print $3; exit }' <<< "$segments")
@@ -377,14 +383,19 @@ case "$verb" in
             trap '[[ -n "${work_file:-}" ]] && rm -f "$work_file"' EXIT
         fi
 
-        # On a plan with segments each chore goes into the block of chores of
-        # the segments its definition names. What is printed is what was added.
+        # On a plan with segments each chore goes into the segments its
+        # definition names: into the block of chores for upkeep, and standing
+        # alone for any other category. A chore already in the segment, either
+        # way, is skipped. What is printed is what was added.
         segments=$("$JOURNAL" segments)
         if [[ -n "$segments" ]]; then
-            defined=$("$CHORES" list) || exit 1
+            defined=$("$CHORES" list 2>/dev/null) || exit 1
             while IFS= read -r label; do
                 [[ -n "$label" ]] || continue
                 named=$(awk -F'\t' -v l="$label" '$1 == l { print $3; exit }' <<< "$defined")
+                category=$(awk -F'\t' -v l="$label" '$1 == l { print $4; exit }' <<< "$defined")
+                place=()
+                [[ "$category" == "administrivia" ]] || place=(--alone)
                 if [[ -z "$named" ]]; then
                     printf 'Warning: names no day-segment, left out: %s\n' "$label" >&2
                     continue
@@ -401,7 +412,7 @@ case "$verb" in
                     awk -F'\t' -v c="$checkpoint" -v t="$label" '
                         $1 == "chore" && $3 == c && $4 == t { found = 1 }
                         END { exit !found }' <<< "$segments" && continue
-                    "$JOURNAL" add-chore "$label" --checkpoint "$checkpoint" ${block_opts[@]+"${block_opts[@]}"} || exit 1
+                    "$JOURNAL" add-chore "$label" --checkpoint "$checkpoint" ${place[@]+"${place[@]}"} ${block_opts[@]+"${block_opts[@]}"} || exit 1
                     printf '%s\t%s\n' "$checkpoint" "$label"
                 done
             done <<< "$due"
