@@ -7,12 +7,17 @@
 # A chore is a class and an errand is an instance, so the page holds classes and
 # nothing on it is ever started, marked or completed.
 #
-# A chore is a top-level block carrying two properties: its frequency, the days
-# it is due on, and its day-segment, the segments of such a day it is worked in.
+# A chore is a top-level block carrying its frequency, the days it is due on,
+# its day-segment, the segments of such a day it is worked in, and its category,
+# which says how it is worked there.
 #
 #   - Triage the Slack activity feed
 #     frequency:: daily
 #     day-segment:: M1, M2
+#   - study: Do the CodeCrafters Claude Code challenge
+#     frequency:: daily
+#     day-segment:: M2
+#     category:: study
 #   - Review the week
 #     frequency:: weekly friday
 #     day-segment:: M2
@@ -27,14 +32,22 @@
 # several, separated by commas. For an on-demand chore it says where the chore
 # goes when it is brought into a day.
 #
+# A chore of the category administrivia, or of none, is upkeep: it is worked
+# with the other chores of its segment, in their Administrivia block. Any other
+# category is the name of a Taskwarrior project, as study, and the chore stands
+# alone in its segment, worked and recorded under its own text. A category that
+# is neither is reported and the chore skipped, rather than guessed at.
+#
 # The frequency is a property rather than part of the label because the label is
 # the identity: it groups two sittings of one chore into one entry in the record,
 # so writing "(daily)" into it would carry that into the record and split the
 # history in two the day the frequency changed.
 #
 # Usage:
-#   errand_chores.sh list          every chore, as label, frequency and
-#                                  day-segment, the segments joined by commas
+#   errand_chores.sh list          every chore, as label, frequency,
+#                                  day-segment, the segments joined by commas,
+#                                  and category, administrivia where it names
+#                                  none
 #   errand_chores.sh due [DATE]    the labels due on DATE, today by default
 #
 # Whether a chore is due is a pure function of the date and the frequency.
@@ -81,17 +94,29 @@ if [[ ! -f "$file" ]]; then
     exit 1
 fi
 
-# label, frequency, then day-segment. A property sits on the line under the block it belongs
-# to, indented to the block's text, which is how Logseq writes one.
+# The categories a chore can name: administrivia, and the projects Taskwarrior
+# knows, those of completed tasks included.
+categories() {
+    printf 'administrivia\n'
+    task rc.list.all.projects=1 _projects 2>/dev/null
+}
+
+# label, frequency, day-segment, then category. A property sits on the line
+# under the block it belongs to, indented to the block's text, which is how
+# Logseq writes one.
 chores() {
-    awk '
+    awk -v known="$(categories | paste -sd' ' -)" '
+        BEGIN { n = split(known, k, " "); for (i = 1; i <= n; i++) valid[k[i]] = 1 }
         function flush() {
             if (label == "") return
+            if (category == "") category = "administrivia"
             if (freq == "")
                 printf "Warning: no frequency, skipped: %s\n", label > "/dev/stderr"
+            else if (!(category in valid))
+                printf "Warning: unknown category \"%s\", skipped: %s\n", category, label > "/dev/stderr"
             else
-                print label "\t" freq "\t" segments
-            label = ""; freq = ""; segments = ""
+                print label "\t" freq "\t" segments "\t" category
+            label = ""; freq = ""; segments = ""; category = ""
         }
         NR == 1 && /^---$/ { fm = 1; next }
         fm                 { if (/^---$/) fm = 0; next }
@@ -111,6 +136,12 @@ chores() {
             segments = $0
             sub(/^[[:space:]]+day-segment::[[:space:]]*/, "", segments)
             gsub(/[[:space:]]/, "", segments)
+            next
+        }
+        /^[[:space:]]+category::[[:space:]]*/ {
+            category = $0
+            sub(/^[[:space:]]+category::[[:space:]]*/, "", category)
+            sub(/[[:space:]]+$/, "", category)
             next
         }
         END { flush() }
