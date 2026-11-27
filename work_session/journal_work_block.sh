@@ -822,8 +822,9 @@ case "$verb" in
         # A projected block is written whole rather than patched: every existing
         # entry goes and the given lines take their place. With no lines the
         # block is emptied, which is the honest rendering of a day with no data.
-        # Joined on a unit separator rather than newlines: awk's -v cannot carry
-        # a newline, and a journal entry is a single line anyway.
+        # A line opening with tabs is nested that many levels under the entry
+        # before it. Joined on a unit separator rather than newlines: awk's -v
+        # cannot carry a newline, and a journal line is a single line anyway.
         us=$'\x1f'
         lines=""
         for line in ${args[@]+"${args[@]}"}; do
@@ -833,10 +834,13 @@ case "$verb" in
 
         require_block || exit 1
         transform '
-            function emit(   n, i, a) {
+            function emit(   n, i, a, tabs) {
                 if (lines == "") return
                 n = split(lines, a, SEP)
-                for (i = 1; i <= n; i++) print ENTRY a[i]
+                for (i = 1; i <= n; i++) {
+                    tabs = match(a[i], /^\t+/) ? RLENGTH : 0
+                    print IND "\t" substr(a[i], 1, tabs) "- " substr(a[i], tabs + 1)
+                }
             }
             is_heading($0) { inblock = 1; print; next }
             inblock && is_block_end($0) {

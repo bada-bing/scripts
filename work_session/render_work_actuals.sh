@@ -22,6 +22,19 @@
 # errand is small and there are many, so one list in time order would bury the
 # task work among them.
 #
+# On a plan with segments the entries are grouped by segment, each under a line
+# with the segment's total, every segment of the plan included:
+#
+#   - M1 1h15m
+#   	- [[OPS_07-bootstrap_the_mac_mini]] 45m ×1
+#   	- Buy a personal domain 15m ×1
+#
+# A segment runs from the confirmed:: time of the checkpoint before it, or from
+# the turn of the day, to its own, and the current segment up to now. Work in
+# two segments is an entry in each, with the time it took there. Time recorded
+# after M$ is confirmed goes under MA, the addendum, shown only when it holds
+# any. A plan without segments renders one list, as it always did.
+#
 # Usage: render_work_actuals.sh [YYYY-MM-DD] [--dry-run] [--work-file <path>]
 
 set -uo pipefail
@@ -74,6 +87,47 @@ format_duration() {
     fi
 }
 
+# The segments, each with the edges of the time it counts, as JSON. A segment
+# runs from where the one before it ended - the turn of the day, for the first -
+# to the confirmed:: time of its own checkpoint. The current segment, the first
+# not confirmed, runs up to now, and a segment after it counts nothing yet, so
+# its edges are null. A confirmed:: time before the turn of the day falls on the
+# next calendar date, as the soa page reads it.
+#
+# The rows are split on a unit separator rather than on tabs: read collapses
+# consecutive tabs, so an empty marker would shift every field after it.
+now=$(date +%s)
+segments=$(
+    prev=$day_start
+    current_seen=false
+    count=0
+    while IFS=$'\x1f' read -r kind marker checkpoint _ _ time _; do
+        [[ "$kind" == "checkpoint" ]] || continue
+        count=$((count + 1))
+        from=$prev
+        to=null
+        if [[ "$marker" == "DONE" && "$time" =~ ^[0-9]{1,2}:[0-9]{2}$ && "$from" != null ]]; then
+            to=$(date -j -f '%Y-%m-%d %H:%M:%S' "$day $time:00" '+%s')
+            ((to < day_start)) && to=$((to + 86400))
+            ((to < from)) && to=$from
+        elif [[ "$marker" != "DONE" ]] && ! $current_seen; then
+            current_seen=true
+            [[ "$from" != null ]] && to=$((now < day_end ? now : day_end))
+        fi
+        [[ "$to" == null ]] && from=null
+        prev=$to
+        $current_seen && [[ "$marker" != "DONE" ]] && prev=null
+        printf '{"name":"%s","from":%s,"to":%s}\n' "$checkpoint" "$from" "$to"
+    done < <("$BLOCK" segments --date "$day" 2>/dev/null | tr '\t' '\037')
+
+    # Once every checkpoint is confirmed, time recorded after M$ belongs to no
+    # segment of the plan, so it goes under MA, the addendum.
+    if ((count > 0)) && ! $current_seen && [[ "$prev" != null ]]; then
+        printf '{"name":"MA","from":%s,"to":%s,"addendum":true}\n' "$prev" "$day_end"
+    fi
+)
+segments=$(jq -s '.' <<< "$segments")
+
 # The identity - what makes two intervals the same piece of work - is the tag
 # marked with a "%" prefix for task work, and the annotation for an adhoc. So an
 # adhoc groups by its own text, and relabelling one sitting of three splits it into
@@ -90,10 +144,16 @@ format_duration() {
 # Timewarrior has no concept of a day and returns an interval whole for every day
 # it touches, so each one is clamped to the day being rendered - otherwise a
 # 02:00 to 06:00 interval would count four hours on both days. An interval
-# reaching past an edge is flagged, so the entry can say it continues.
-per_key=$(
+# reaching past an edge is flagged, so the entry can say it continues. Within
+# the day, each interval is clamped to every segment it falls in the same way.
+#
+# A plan without segments is one segment with no name, the whole day.
+#
+# The rows come out in the order they are written: a segment's own row, then
+# its entries. Fields are joined on a unit separator, for the reason above.
+rows=$(
     timew export "$(date -r "$day_start" '+%Y-%m-%dT%H:%M:%S')" - "$(date -r "$day_end" '+%Y-%m-%dT%H:%M:%S')" 2>/dev/null | jq -r \
-        --argjson ds "$day_start" --argjson de "$day_end" '
+        --argjson ds "$day_start" --argjson de "$day_end" --argjson now "$now" --argjson segs "$segments" '
         def identity:
             ([.tags[]? | select(startswith("%"))] | first) as $tag
           | if $tag then { kind: "task", id: ($tag | .[1:]) }
@@ -101,46 +161,77 @@ per_key=$(
             else { kind: "-", id: "-" }
             end;
         def stamp: strptime("%Y%m%dT%H%M%SZ") | mktime;
+        def row: map(tostring) | join("\u001f");
 
-        map(
+        (if ($segs | length) == 0 then [{ name: "", from: $ds, to: $de }] else $segs end) as $segments
+      | map(
             (.start | stamp) as $s
-          | (if .end then (.end | stamp) else (now | floor) end) as $e
+          | (if .end then (.end | stamp) else $now end) as $e
           | identity as $i
-          | {
-                kind:    $i.kind,
-                id:      $i.id,
-                start:   $s,
-                seconds: (([$e, $de] | min) - ([$s, $ds] | max)),
-                before:  ($s < $ds),
-                after:   ($e > $de)
-            }
-        )
-        # An interval ending exactly at the turn contributes nothing to the next
-        # day, and a phantom 0m entry there would be a lie about working.
-        | map(select(.seconds > 0))
-        | group_by([.kind, .id])
-        | map({
-              kind:     .[0].kind,
-              id:       .[0].id,
-              sessions: length,
-              seconds:  (map(.seconds) | add),
-              start:    (map(.start) | min),
-              before:   (map(.before) | any),
-              after:    (map(.after) | any)
-          })
-        # Tasks first, then errands, each in the order its work started. An
-        # errand is small and frequent, so interleaving would bury the task work
-        # under it. An interval with no identity sorts with the errands and is
-        # dropped below either way.
-        | sort_by([(if .kind == "task" then 0 else 1 end), .start])
-        | .[] | [.kind, .id, .sessions, .seconds, .before, .after] | @tsv
+          | { kind: $i.kind, id: $i.id, s: $s, e: $e }
+        ) as $intervals
+
+        # Time inside the day that no segment counts, which only a confirmed
+        # checkpoint missing its confirmed:: time can leave.
+      | ($intervals | map(([.e, $de] | min) - ([.s, $ds] | max) | if . > 0 then . else 0 end) | add // 0) as $day_total
+
+      | [ $segments | to_entries[] | .key as $n | .value as $seg
+          | ($intervals
+              | map(
+                    if $seg.from == null then empty else . end
+                  | . + { seconds: (([.e, $seg.to, $de] | min) - ([.s, $seg.from, $ds] | max)) }
+                  | select(.seconds > 0)
+                  | . + { before: (.s < $ds and $seg.from <= $ds), after: (.e > $de and $seg.to >= $de) }
+                )
+              | group_by([.kind, .id])
+              | map({
+                    kind:     .[0].kind,
+                    id:       .[0].id,
+                    sessions: length,
+                    seconds:  (map(.seconds) | add),
+                    start:    (map(.s) | min),
+                    before:   (map(.before) | any),
+                    after:    (map(.after) | any)
+                })
+                # Tasks first, then errands, each in the order its work
+                # started. An errand is small and frequent, so interleaving
+                # would bury the task work under it. An interval with no
+                # identity sorts with the errands and is dropped below either
+                # way.
+              | sort_by([(if .kind == "task" then 0 else 1 end), .start])
+            ) as $entries
+          | { seg: $seg, entries: $entries, seconds: ($entries | map(.seconds) | add // 0) }
+          | select((.seg.addendum // false | not) or .seconds > 0)
+        ] as $groups
+
+      | ($groups | map(.seconds) | add // 0) as $counted
+      | (if $day_total - $counted > 0 then ["gap", ($day_total - $counted)] | row else empty end),
+        ($groups[]
+          | (if .seg.name != "" then ["segment", .seg.name, .seconds] | row else empty end),
+            (.entries[] | ["entry", .kind, .id, .sessions, .seconds, .before, .after] | row))
     '
 )
 
-# Built as whole lines, since the block is replaced rather than patched.
+# Built as whole lines, since the block is replaced rather than patched. An
+# entry under a segment opens with a tab, which nests it there.
 lines=()
-while IFS=$'\t' read -r kind id sessions seconds before after; do
-    [[ -z "$kind" ]] && continue
+indent=""
+entries=0
+while IFS=$'\x1f' read -r type kind id sessions seconds before after; do
+    [[ -z "$type" ]] && continue
+
+    if [[ "$type" == "gap" ]]; then
+        echo "Warning: $(format_duration "$kind") on $day falls in no segment - a confirmed checkpoint has no confirmed:: time" >&2
+        continue
+    fi
+
+    if [[ "$type" == "segment" ]]; then
+        # Here kind is the segment's name and id its total.
+        lines+=("$kind $(format_duration "$id")")
+        indent=$'\t'
+        echo "$kind: $(format_duration "$id")"
+        continue
+    fi
 
     # An interval with neither a % tag nor an annotation names no work, so there is
     # no entry it could belong to. Reported rather than dropped, so a missing line
@@ -175,12 +266,13 @@ while IFS=$'\t' read -r kind id sessions seconds before after; do
     [[ "$before" == "true" ]] && note+=" (continued from the previous day)"
     [[ "$after"  == "true" ]] && note+=" (continues into the next day)"
 
-    lines+=("$line")
-    echo "$id: $annotation$note"
-done <<< "$per_key"
+    lines+=("$indent$line")
+    entries=$((entries + 1))
+    echo "$indent$id: $annotation$note"
+done <<< "$rows"
 
-if [[ ${#lines[@]} -eq 0 ]]; then
-    echo "No intervals recorded on $day - the Work block will be empty" >&2
+if ((entries == 0)); then
+    echo "No intervals recorded on $day - the Work block holds no work" >&2
 fi
 
 # A journal with no block to render into is refused by the block script, and
