@@ -11,6 +11,7 @@
 #   airtable.sh update <base> <table> <record-id>   < fields     change a record
 #   airtable.sh attach <base> <record-id> <field> <file>         upload a photo
 #   airtable.sh list   <base> <table> [<formula>]                records as JSON lines
+#   airtable.sh delete <base> <table> <record-id>...             remove records
 #
 # fields is JSON on stdin, keyed by field name. add takes one object or an array
 # of them, one per record:
@@ -28,6 +29,8 @@
 #
 # list prints one record per line, {"id": …, "fields": {…}}, filtered by an
 # Airtable formula when one is given: list appiI4vETdtpEjda2 Items "{Name}='Navy overshirt'".
+#
+# delete removes records for good, ten to a call.
 #
 # --dry-run, anywhere after the command, prints the request instead of sending it.
 #
@@ -129,7 +132,21 @@ cmd_list() {
 	done
 }
 
-(($# > 0)) || die "usage: airtable.sh add|update|attach|list …"
+cmd_delete() {
+	(($# >= 3)) || die "usage: delete <base> <table> <record-id>..."
+	local base=$1 table ids query i j
+	table="$(urlencode "$2")"
+	shift 2
+	ids=("$@")
+	for ((i = 0; i < ${#ids[@]}; i += 10)); do
+		query=""
+		for ((j = i; j < i + 10 && j < ${#ids[@]}; j++)); do query+="&records%5B%5D=${ids[j]}"; done
+		request DELETE "$API/$base/$table?${query#&}" |
+			if ((DRY_RUN)); then cat; else jq -r '.records[] | "\(.id)\tdeleted"'; fi
+	done
+}
+
+(($# > 0)) || die "usage: airtable.sh add|update|attach|list|delete …"
 command=$1
 shift
 case $command in
@@ -137,5 +154,6 @@ add) cmd_add "$@" ;;
 update) cmd_update "$@" ;;
 attach) cmd_attach "$@" ;;
 list) cmd_list "$@" ;;
+delete) cmd_delete "$@" ;;
 *) die "unknown command: $command" ;;
 esac
