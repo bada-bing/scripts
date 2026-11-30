@@ -17,23 +17,37 @@
 # stayed in view; toggle is the key binding, which takes any marker off and
 # puts a waiting one on a window that carries none.
 #
-# The target defaults to the calling process's own pane, which is what hooks
-# want. Key bindings pass #{pane_id} explicitly, since run-shell does not
-# inherit TMUX_PANE.
+# The target defaults to the pane the calling process runs in, which is what
+# hooks want. Key bindings pass #{pane_id} explicitly, since run-shell runs
+# in no pane.
 
 state="$1"
-target="${2:-$TMUX_PANE}"
+target="$2"
 
-# A resumed session runs under the background daemon, which strips TMUX_PANE
-# from the process the hooks fire in but leaves it on an ancestor. Inherit it
-# from the nearest ancestor that still has one, so those hooks keep marking
-# the window the session is being watched in.
-pid=$$
-while [ -z "$target" ] && [ "$pid" -gt 1 ]; do
-    target=$(ps eww -o command= "$pid" 2>/dev/null | tr ' ' '\n' | sed -n 's/^TMUX_PANE=//p' | head -1)
-    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
-    [ -z "$pid" ] && break
-done
+# Claude Code's hooks hand the session in on stdin, as a JSON object with
+# "transcript_path" and "session_id". A key binding or a wrapper hands nothing
+# in. The session's id is the transcript's name, as claude_hook.sh takes it,
+# since the input's is a fresh one on every resume.
+input=""
+if [ ! -t 0 ] && [ "$1" != "seen" ] && [ "$1" != "toggle" ]; then
+    input=$(cat)
+fi
+transcript=$(printf '%s' "$input" | sed -n 's/.*"transcript_path":"\([^"]*\)".*/\1/p' | head -1)
+session_id=$(printf '%s' "$input" | sed -n 's/.*"session_id":"\([^"]*\)".*/\1/p' | head -1)
+[ -n "$transcript" ] && session_id=$(basename "$transcript" .jsonl)
+
+# Without a target, the pane is found as claude_hook.sh finds it, never read
+# off TMUX_PANE: a background session inherits that from the daemon, which
+# names the window the daemon started from, not the session's. An unattached
+# background session has no pane and marks nothing. Neither does a session
+# started from inside another agent, which would mark the parent's window,
+# and at its end clear the parent's marker and transcript.
+if [ -z "$target" ]; then
+    . "$(dirname "$0")/../agent_sessions/session_pane.sh"
+    found=$(session_pane "$session_id") || exit 0
+    target="${found% *}"
+    [ "${found#* }" -gt 1 ] && exit 0
+fi
 
 # Outside tmux there is no window to mark.
 [ -z "$target" ] && exit 0
@@ -73,17 +87,12 @@ case "$state" in
         ;;
 esac
 
-# Claude Code's hooks hand the session's transcript path in on stdin, as
-# "transcript_path" in a JSON object. The window carries it as a user option
-# beside the state, so the discussion view can read what the session says and
-# does, the way it reads @window_state. Only the end of the session, "clear",
-# takes it off the window; a key binding or a wrapper hands nothing in and
-# leaves it as it is. The argument is read rather than $state, which a
-# watched pane turns from waiting into clear below.
-transcript=""
-if [ ! -t 0 ] && [ "$1" != "seen" ] && [ "$1" != "toggle" ]; then
-    transcript=$(sed -n 's/.*"transcript_path":"\([^"]*\)".*/\1/p' | head -1)
-fi
+# The window carries the session's transcript path as a user option beside
+# the state, so the discussion view can read what the session says and does,
+# the way it reads @window_state. Only the end of the session, "clear", takes
+# it off the window; a key binding or a wrapper hands nothing in and leaves it
+# as it is. The argument is read rather than $state, which a watched pane
+# turns from waiting into clear below.
 if [ "$1" = "clear" ]; then
     tmux set-option -uw -t "$target" @claude_transcript 2>/dev/null
 elif [ -n "$transcript" ]; then

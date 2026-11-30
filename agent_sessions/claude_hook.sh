@@ -20,45 +20,8 @@
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 TASK_PAGE="$SCRIPT_DIR/../work_session/find_task_page.sh"
 
-# The pane the session really runs in, and no other. The environment is not
-# consulted: TMUX_PANE survives on the daemon that supervises background
-# sessions, inherited from whichever window happened to start it, and every
-# session under it would be attributed to that window. Two chains tie a hook
-# to a pane and nothing else does. A foreground session, fresh or resumed
-# with --resume, runs under the pane's shell, so the shell is an ancestor of
-# the hook. A background session runs under the daemon, so its hook has no
-# pane of its own; once it is attached, the client in the pane names the
-# session on its command line, and the pane is the client's. Neither chain
-# holds for an unattached background session, which gets no pane.
-#
-# A session started from inside another agent, a one-shot run from its Bash
-# tool, reaches the pane through the agent that started it and owns none of
-# it. The walk counts the claude processes it passes, the session's own
-# included, and prints the count after the pane: a second one is the parent,
-# and the pane is the parent's. Nothing in the environment tells the two
-# apart, since Claude Code sets CLAUDECODE and CLAUDE_CODE_CHILD_SESSION for
-# the hooks of a session started by hand as much as for a nested one.
-pane_of_process() {
-    local pid="$1" panes ppid comm pane agents=0
-    panes=$(tmux list-panes -a -F '#{pane_pid} #{pane_id}' 2>/dev/null) || return
-    while [[ "$pid" -gt 1 ]]; do
-        read -r ppid comm < <(ps -o ppid=,comm= -p "$pid" 2>/dev/null)
-        [[ "${comm##*/}" == claude ]] && agents=$((agents + 1))
-        pane=$(awk -v p="$pid" '$1 == p { print $2 }' <<<"$panes")
-        [[ -n "$pane" ]] && { printf '%s %s' "$pane" "$agents"; return; }
-        pid="$ppid"
-        [[ -z "$pid" ]] && return 1
-    done
-    return 1
-}
-
-pane() {
-    local client
-    pane_of_process $$ && return
-    [[ -z "$session_id" ]] && return
-    client=$(pgrep -f "claude (attach|--resume|-r) ${session_id:0:8}" | head -1)
-    [[ -n "$client" ]] && pane_of_process "$client"
-}
+# The pane the session runs in: session_pane, from session_pane.sh.
+. "$SCRIPT_DIR/session_pane.sh"
 
 # The topic the address gives: the tmux session's name, when it is a task
 # with a page. A task session is named for its key, so the name is tried as
@@ -103,7 +66,7 @@ session_id=$(jq -r '.session_id // ""' <<<"$input" 2>/dev/null)
 [[ -n "$transcript_path" ]] && session_id=$(basename "$transcript_path" .jsonl)
 [[ -n "$report_id" ]] && session_id="$report_id"
 
-read -r pane agents < <(pane)
+read -r pane agents < <(session_pane "$session_id")
 # A session started from inside another agent has a window up its chain and
 # none of its own, so it is given no pane: it renames nothing, takes no topic
 # off the address, and is titled as a session outside tmux.
